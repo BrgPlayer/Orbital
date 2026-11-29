@@ -1016,25 +1016,46 @@ def level_barriers(lv):
     return out
 
 
+def _pickup_rotation(entry):
+    """A pickup icon's saved rotation, in degrees clockwise on screen."""
+    if not isinstance(entry, dict):
+        return 0.0
+    try:
+        angle = float(entry.get("rotation", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(angle):
+        return 0.0
+    angle = round(angle % 360.0, 2)
+    return 0.0 if angle >= 360.0 else angle
+
+
+def _normalize_pickup(entry):
+    """A core/fuel mover with its icon rotation preserved."""
+    mv = normalize_mover(entry)
+    angle = _pickup_rotation(entry)
+    if angle:
+        mv["rotation"] = angle
+    return mv
+
+
 def _pickup_copy(entry):
-    """A core/fuel entry deep-copied for the editor: a plain [x, y]
-    stays a list, a moving dict keeps its orbit/path."""
+    """A core/fuel entry deep-copied for the editor."""
     if isinstance(entry, dict):
-        return normalize_mover(entry)
+        return _normalize_pickup(entry)
     return [entry[0], entry[1]]
 
 
 def _pickup_out(entry, default=CORE_RADIUS):
-    """A core/fuel entry for a saved level: a plain (x, y) tuple
-    when static, a dict with its orbit/path when it moves. A
-    resized pickup also becomes a dict carrying "r" (omitted when
-    it equals the default, to keep the data clean)."""
-    mv = normalize_mover(entry)
+    """A core/fuel entry for a saved level, with non-default size,
+    motion, pulse, and icon rotation preserved."""
+    mv = _normalize_pickup(entry)
     r = mv.get("r")
     if r is not None and r == default:
         r = None
+    rotation = mv.get("rotation", 0.0)
     if mv.get("orbit") or mv.get("path") or mv.get("pulse") \
-            or r is not None:
+            or r is not None or rotation:
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = mv["orbit"]
@@ -1044,6 +1065,8 @@ def _pickup_out(entry, default=CORE_RADIUS):
             out["pulse"] = dict(mv["pulse"])
         if r is not None:
             out["r"] = r
+        if rotation:
+            out["rotation"] = rotation
         return out
     return (mv["x"], mv["y"])
 
@@ -1856,9 +1879,9 @@ def level_to_code(lv):
                             **({"pulse": p["pulse"]} if p.get("pulse") else {}),
                             **({"shape": p["shape"]} if p.get("shape") else {})}
                            for p in level_specs(lv)],
-               "cores": [_mover_to_code(c, CORE_RADIUS)
+               "cores": [_pickup_out(c, CORE_RADIUS)
                          for c in lv["cores"]],
-               "fuel": [_mover_to_code(f, FUEL_RADIUS)
+               "fuel": [_pickup_out(f, FUEL_RADIUS)
                         for f in lv.get("fuel", [])],
                "wormholes": [_wormhole_to_code(w)
                             for w in level_wormholes(lv)],
@@ -1965,8 +1988,14 @@ def _code_mover(value, what):
                 r = _valid_r(value["r"], lo, hi, what + " radius")
                 if r != default:
                     mv["r"] = r
+        if what.startswith(("core", "fuel")) and "rotation" in value:
+            rotation = _code_num(value["rotation"], -360, 360,
+                                 what + " rotation") % 360.0
+            rotation = round(rotation, 2)
+            if rotation and rotation < 360.0:
+                mv["rotation"] = rotation
         if "orbit" in mv or "path" in mv or "pulse" in mv \
-                or "r" in mv:
+                or "r" in mv or "rotation" in mv:
             return mv
         return (mv["x"], mv["y"])
     return _code_point(value, what)
@@ -2286,14 +2315,13 @@ EDITOR_HELP_TEXT = (
     "selected planet or the pad/dock - the wheel does the "
     "same thing, hovered over the thing with the Orbit or "
     "Path tool active. "
-    "Rotate tool: click a shaped planet, a barrier, a wormhole, "
-    "or anything with an orbit or a path to turn it by the "
-    "Deg box (15 degrees by default; Shift+click turns "
-    "it back); the wheel over one does the same. A wormhole "
-    "pair turns around its middle; an orbit or path turns "
-    "around its own center; a still core or fuel canister "
-    "swings around the middle of the field. Round planets and "
-    "still pads and docks have nothing to rotate. "
+    "Rotate tool: shaped planets, barriers, core icons, and fuel "
+    "icons turn around their own center. The Deg box sets the turn "
+    "(15 degrees by default; Shift+click turns it back); the wheel "
+    "over one does the same. Moving planets, pads and docks turn "
+    "their routes around their centers; wormhole pairs turn around "
+    "their middle. Orbit/Path controls set pickup movement separately. "
+    "Round planets and still pads/docks have no shape to turn. "
     "Size box: with the Sel tool, the wheel over a pad, dock, "
     "core, fuel canister or wormhole resizes it (Shift+wheel "
     "is 10 px a turn), or type its radius in the box.")
@@ -3364,8 +3392,8 @@ class OrbitalGame:
         self.sx, self.sy = mover_at(
             self.start_specs[self.probes[0]["pad_idx"]], 0.0)
         self.tx, self.ty = mover_at(self.target_specs[0], 0.0)
-        self.core_specs = [normalize_mover(c) for c in lv["cores"]]
-        self.fuel_specs = [normalize_mover(f)
+        self.core_specs = [_normalize_pickup(c) for c in lv["cores"]]
+        self.fuel_specs = [_normalize_pickup(f)
                            for f in lv.get("fuel", [])]
         self.cores = [(mover_at(sp, 0.0)[0], mover_at(sp, 0.0)[1], False)
                       for sp in self.core_specs]
@@ -4931,10 +4959,15 @@ class OrbitalGame:
         self.it_burn = c.create_line(0, 0, 0, 0, fill=COLORS["core"],
                                      width=2, arrow="last", state="hidden")
         self.it_cores = []
-        for (cx, cy, _got) in self.cores:
+        for i, (cx, cy, _got) in enumerate(self.cores):
+            cs = core_r(self.core_specs[i]) / CORE_RADIUS
+            pts = rotate_poly(
+                [[cx, cy - 8 * cs], [cx + 6 * cs, cy],
+                 [cx, cy + 8 * cs], [cx - 6 * cs, cy]],
+                cx, cy, _pickup_rotation(self.core_specs[i]))
             self.it_cores.append(c.create_polygon(
-                X(cx), X(cy - 8), X(cx + 6), X(cy), X(cx), X(cy + 8),
-                X(cx - 6), X(cy), fill=COLORS["core"], outline=""))
+                *[X(v) for pt in pts for v in pt],
+                fill=COLORS["core"], outline=""))
         # numbered cores: the order number sits on the diamond
         self.it_core_nums = []
         for i, (cx, cy, _got) in enumerate(self.cores):
@@ -4943,11 +4976,18 @@ class OrbitalGame:
                 font=("Consolas", self.FS(8), "bold"), state="hidden"))
         # fuel canisters: amber squares (cores are teal diamonds)
         self.it_fuel = []
-        for (fx, fy, _got) in self.fuel:
-            ring = c.create_rectangle(X(fx - 8), X(fy - 8), X(fx + 8),
-                                      X(fy + 8), outline="#ff9a3c", width=2)
-            dot = c.create_rectangle(X(fx - 3), X(fy - 3), X(fx + 3),
-                                     X(fy + 3), fill="#ff9a3c", outline="")
+        for i, (fx, fy, _got) in enumerate(self.fuel):
+            angle = _pickup_rotation(self.fuel_specs[i])
+            ring_pts = rotate_poly(
+                [[fx - 8, fy - 8], [fx + 8, fy - 8],
+                 [fx + 8, fy + 8], [fx - 8, fy + 8]], fx, fy, angle)
+            dot_pts = rotate_poly(
+                [[fx - 3, fy - 3], [fx + 3, fy - 3],
+                 [fx + 3, fy + 3], [fx - 3, fy + 3]], fx, fy, angle)
+            ring = c.create_polygon(*[X(v) for pt in ring_pts for v in pt],
+                                    fill="", outline="#ff9a3c", width=2)
+            dot = c.create_polygon(*[X(v) for pt in dot_pts for v in pt],
+                                   fill="#ff9a3c", outline="")
             self.it_fuel.append((ring, dot))
         self.it_particles = []
         for _ in range(48):
@@ -5185,9 +5225,11 @@ class OrbitalGame:
                 # diamond and number every frame or it sits still
                 # where it was created even though the pickup moves
                 cs = core_r(spec) / CORE_RADIUS
-                c.coords(item, X(_cx), X(_cy - 8 * cs), X(_cx + 6 * cs),
-                         X(_cy), X(_cx), X(_cy + 8 * cs),
-                         X(_cx - 6 * cs), X(_cy))
+                core_pts = rotate_poly(
+                    [[_cx, _cy - 8 * cs], [_cx + 6 * cs, _cy],
+                     [_cx, _cy + 8 * cs], [_cx - 6 * cs, _cy]],
+                    _cx, _cy, _pickup_rotation(spec))
+                c.coords(item, *[X(v) for pt in core_pts for v in pt])
                 c.itemconfig(item, fill=COLORS["core"]
                              if pulse_on(spec.get("pulse"), self.clock)
                              else _blend(COLORS["core"], "#0b1020", 0.65))
@@ -5205,10 +5247,19 @@ class OrbitalGame:
             else:
                 # same for a moving fuel canister
                 fs = fuel_r(spec) / FUEL_RADIUS
-                c.coords(ring, X(_fx - 8 * fs), X(_fy - 8 * fs),
-                         X(_fx + 8 * fs), X(_fy + 8 * fs))
-                c.coords(dot, X(_fx - 3 * fs), X(_fy - 3 * fs),
-                         X(_fx + 3 * fs), X(_fy + 3 * fs))
+                angle = _pickup_rotation(spec)
+                ring_pts = rotate_poly(
+                    [[_fx - 8 * fs, _fy - 8 * fs],
+                     [_fx + 8 * fs, _fy - 8 * fs],
+                     [_fx + 8 * fs, _fy + 8 * fs],
+                     [_fx - 8 * fs, _fy + 8 * fs]], _fx, _fy, angle)
+                dot_pts = rotate_poly(
+                    [[_fx - 3 * fs, _fy - 3 * fs],
+                     [_fx + 3 * fs, _fy - 3 * fs],
+                     [_fx + 3 * fs, _fy + 3 * fs],
+                     [_fx - 3 * fs, _fy + 3 * fs]], _fx, _fy, angle)
+                c.coords(ring, *[X(v) for pt in ring_pts for v in pt])
+                c.coords(dot, *[X(v) for pt in dot_pts for v in pt])
                 fuel_on = pulse_on(spec.get("pulse"), self.clock)
                 c.itemconfig(ring, outline="#ff9a3c" if fuel_on
                              else _blend("#ff9a3c", "#0b1020", 0.65))
@@ -7199,18 +7250,27 @@ class OrbitalGame:
                 mv["x"], mv["y"] = round(nx, 1), round(ny, 1)
 
     def _ed_rotate_at(self, gx, gy, deg):
-        """Rotate the rotatable object under (gx, gy) by deg: a
-        shaped planet first (it beats a barrier under it), then a
-        barrier, then a wormhole pair (turns around its midpoint),
-        then any core or fuel (a moving one's motion turns: an
-        orbit's phase advances, a path's waypoints turn around the
-        path centroid; a still one swings around the field center),
-        then any pad, dock or round planet with an orbit or a path
-        (the motion turns). A still round planet or a still pad or
-        dock under the click gets the no-op hint instead - and
-        only when nothing rotatable is there. Returns True when
-        something rotated or the hint was shown."""
+        """Rotate a core/fuel icon around its own center without
+        changing its position or orbit/path. Other rotatable objects
+        keep their existing shape or route behavior."""
         ed = self.editor
+        hint = None
+        for key, lst, get_r in (("core", ed["cores"], core_r),
+                                ("fuel", ed["fuel"], fuel_r)):
+            for i, entry in enumerate(lst):
+                ex, ey = _pickup_pos(entry, 0.0)
+                if math.hypot(gx - ex, gy - ey) > max(14, get_r(entry)):
+                    continue
+                angle = round((_pickup_rotation(entry) + deg) % 360.0, 2)
+                if angle >= 360.0:
+                    angle = 0.0
+                if isinstance(entry, dict):
+                    entry["rotation"] = angle
+                else:
+                    lst[i] = {"x": ex, "y": ey, "rotation": angle}
+                ed["sel"] = (key, i)
+                self.ed_dirty = True
+                return True
         for i, pl in enumerate(ed["planets"]):
             if "shape" not in pl:
                 continue
@@ -7239,30 +7299,6 @@ class OrbitalGame:
                     math.hypot(gx - bx, gy - by) <= wr:
                 self._ed_rotate_wormhole(ed, wi, deg)
                 ed["sel"] = ("wormhole", wi)
-                self.ed_dirty = True
-                return True
-        hint = None
-        for key, lst, get_r in (("core", ed["cores"], core_r),
-                                ("fuel", ed["fuel"], fuel_r)):
-            for i, entry in enumerate(lst):
-                ex, ey = _pickup_pos(entry, 0.0)
-                if math.hypot(gx - ex, gy - ey) > max(14, get_r(entry)):
-                    continue
-                if isinstance(entry, dict) and \
-                        ("orbit" in entry or "path" in entry):
-                    self._ed_rotate_mover(entry, deg)
-                    ed["sel"] = (key, i)
-                    self.ed_dirty = True
-                    return True
-                # A still core/fuel swings around the field center.
-                nx, ny = rotate_poly([[ex, ey]], WIDTH / 2,
-                                     HEIGHT / 2, deg)[0]
-                if isinstance(entry, dict):
-                    entry["x"] = round(nx, 1)
-                    entry["y"] = round(ny, 1)
-                else:
-                    lst[i] = [round(nx), round(ny)]
-                ed["sel"] = (key, i)
                 self.ed_dirty = True
                 return True
         for key, lst in (("start", ed["starts"]),
@@ -9476,9 +9512,11 @@ class OrbitalGame:
                         >= pu.get("on", 2.0):
                     core_col = _blend(core_col, "#0b1020", 0.65)
             cs = core_r(entry) / CORE_RADIUS
-            c.create_polygon(X(cx), X(cy - 8 * cs), X(cx + 6 * cs),
-                             X(cy), X(cx), X(cy + 8 * cs),
-                             X(cx - 6 * cs), X(cy),
+            core_pts = rotate_poly(
+                [[cx, cy - 8 * cs], [cx + 6 * cs, cy],
+                 [cx, cy + 8 * cs], [cx - 6 * cs, cy]],
+                cx, cy, _pickup_rotation(entry))
+            c.create_polygon(*[X(v) for pt in core_pts for v in pt],
                              fill=core_col, outline="")
             if ed.get("core_order"):
                 c.create_text(X(cx), X(cy), text=str(i + 1),
@@ -9498,12 +9536,19 @@ class OrbitalGame:
                         >= pu.get("on", 2.0):
                     fuel_col = _blend(fuel_col, "#0b1020", 0.65)
             fs = fuel_r(entry) / FUEL_RADIUS
-            c.create_rectangle(X(fx - 8 * fs), X(fy - 8 * fs),
-                               X(fx + 8 * fs), X(fy + 8 * fs),
-                               outline=fuel_col, width=2)
-            c.create_rectangle(X(fx - 3 * fs), X(fy - 3 * fs),
-                               X(fx + 3 * fs), X(fy + 3 * fs),
-                               fill=fuel_col, outline="")
+            angle = _pickup_rotation(entry)
+            ring_pts = rotate_poly(
+                [[fx - 8 * fs, fy - 8 * fs], [fx + 8 * fs, fy - 8 * fs],
+                 [fx + 8 * fs, fy + 8 * fs], [fx - 8 * fs, fy + 8 * fs]],
+                fx, fy, angle)
+            dot_pts = rotate_poly(
+                [[fx - 3 * fs, fy - 3 * fs], [fx + 3 * fs, fy - 3 * fs],
+                 [fx + 3 * fs, fy + 3 * fs], [fx - 3 * fs, fy + 3 * fs]],
+                fx, fy, angle)
+            c.create_polygon(*[X(v) for pt in ring_pts for v in pt],
+                             outline=fuel_col, fill="", width=2)
+            c.create_polygon(*[X(v) for pt in dot_pts for v in pt],
+                             fill=fuel_col, outline="")
             parts = _ed_motion_parts(entry)
             if parts:
                 c.create_text(X(fx), X(fy + 22), text=" - ".join(parts),
