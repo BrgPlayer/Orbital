@@ -39,10 +39,12 @@ Tuning knobs live in the CONFIG section below; mission layouts in LEVELS.
 """
 
 import base64
+import copy
 import json
 import math
 import os
 import random
+import shutil
 import sys
 import threading
 import time
@@ -66,10 +68,50 @@ DOCK_RADIUS = 27                 # station docking ring radius, px
 CORE_RADIUS = 19                 # data core pickup distance, px
 FUEL_RADIUS = 19                 # fuel canister pickup distance, px
 FUEL_MAX = 8                     # fuel canisters per level
+STARTS_MAX = 4                   # start pads per level
+DOCKS_MAX = 4                    # docks per level
+# Probe modes: "seq" launches one probe at a time (the next probe
+# waits on its pad until the one before it docks or is lost);
+# "sim" launches all probes together and the player switches
+# between the flying ones. A level with one probe plays the same
+# either way.
+PROBE_MODE_SEQ = "seq"
+PROBE_MODE_SIM = "sim"
 SHAPE_MAX_PTS = 12               # vertices per custom-shaped planet
 SHAPE_MIN_AREA = 25.0            # px^2 - a smaller shape is a sliver
-ORBYTES_PER_WIN = 10             # orbytes per campaign win (replays count)
+# Orbytes per campaign win: stars set the value and later missions
+# pay more, so the easiest missions can't be farmed for full price.
+# 3-star base per block of 10 missions: 2/3/5/7/9/12; 2 stars pay
+# half, 1 star a quarter (at least 1). Introduction missions
+# (lv["intro"]) pay half of the table. A full 3-star playthrough
+# pays 323 total. Replays pay the same table.
+ORBYTES_BASE = (2, 3, 5, 7, 9, 12)
+# Lifetime counters shown on the Stats page, all ints >= 0.
+STAT_KEYS = ("flights", "wins", "crashes", "lost", "timeouts", "cores",
+             "burns", "orbytes_earned", "orbytes_spent")
 COLOR_COST = 100                 # orbytes per probe color
+TRAIL_COST = 50                  # orbytes per trail color
+PARTICLE_COST = 25               # orbytes per particle color
+CREATE_LEVEL_COST = 200          # orbytes to create (save) a new custom level
+IMPORT_LEVEL_COST = 200          # orbytes to import a shared level code/file
+DELETE_LEVEL_REFUND = 100        # orbytes refunded when a custom level is deleted
+LEVEL_NAME_MAX = 60              # longest a custom level name can be
+
+
+def orbytes_for_win(level_i, stars):
+    """Orbytes earned for winning campaign mission level_i with stars
+    (1-3). Introduction missions (lv["intro"]) pay half."""
+    block = min(max(level_i, 0) // 10, 5)
+    base = ORBYTES_BASE[block]
+    if stars >= 3:
+        amt = base
+    elif stars == 2:
+        amt = max(1, base // 2)
+    else:
+        amt = max(1, base // 4)
+    if 0 <= level_i < len(LEVELS) and LEVELS[level_i].get("intro"):
+        amt = max(1, amt // 2)
+    return amt
 CRASH_PAD = 3                    # crash if within planet radius + this
 LOST_MARGIN = 70                 # px beyond the field = lost
 FLIGHT_TIMEOUT = 25.0            # seconds; longer flights end the run
@@ -129,8 +171,9 @@ ACHIEVEMENTS = [
     ("chapter_3", "Chapter 3 Sweep", "Earn 3 stars on missions 21-30."),
     ("chapter_4", "Chapter 4 Sweep", "Earn 3 stars on missions 31-40."),
     ("chapter_5", "Chapter 5 Sweep", "Earn 3 stars on missions 41-50."),
+    ("chapter_6", "Chapter 6 Sweep", "Earn 3 stars on missions 51-60."),
     ("campaign", "Campaign Complete",
-     "Dock on all 50 campaign missions."),
+     "Dock on all {n} campaign missions."),
 ]
 ACHIEVEMENT_TITLES = {k: t for k, t, _d in ACHIEVEMENTS}
 
@@ -144,12 +187,12 @@ def _blend(hex_color, hex_target, frac):
         round(a[i] + (b[i] - a[i]) * frac) for i in range(3))
 
 
-# Particle fade palettes: 4 shades from full color toward the background.
+# Particle fade palette for the crash burst: 4 shades from full
+# color toward the background. Every other burst family tints from
+# the chosen particle color instead (see _particle_shades).
 PARTICLE_SHADES = {
-    name: [_blend(col, COLORS["bg"], f) for f in (0.0, 0.35, 0.65, 0.88)]
-    for name, col in (("engine", "#ffd75e"), ("core", "#4ef0e0"),
-                      ("gold", "#ffc93c"), ("danger", "#ff5d5d"),
-                      ("warp", "#b388ff"))
+    "danger": [_blend("#ff5d5d", COLORS["bg"], f)
+               for f in (0.0, 0.35, 0.65, 0.88)]
 }
 
 # ----------------------------------------------------------------------
@@ -416,89 +459,16 @@ LEVELS = [
      ],
      "par": 3, "max_burns": 5,
      "cores": [(250, 328), (448, 357), (670, 356)]},
-    {"name": 'Shards', "sub": 'New planet type: SHAPED planets are polygons, not circles. The gravity pulls from the middle - the corners bite.',
-     "start": (70, 300), "target": (890, 300),
-     "planets": [
-        {'x': 480, 'y': 300, 'r': 38, 'color': '#3a9ad9', 'label': 'Shard', 'shape': [[0, -38], [33, 19], [-33, 19]]},
-     ],
-     "par": 2, "max_burns": 4,
-     "cores": [(219, 456), (462, 544), (714, 475)]},
-    {"name": 'The Diamond', "sub": 'A diamond world, and a wormhole past it.',
-     "start": (70, 300), "target": (890, 300),
-     "planets": [
-        {'x': 480, 'y': 300, 'r': 38, 'color': '#2ec4a6', 'label': 'Diamond', 'shape': [[0, -36], [30, 0], [0, 36], [-30, 0]]},
-     ],
-     "wormholes": [(300, 150, 660, 450)],
-     "par": 2, "max_burns": 4,
-     "cores": [(223, 474), (477, 564), (734, 488)]},
-    {"name": 'Hex Field', "sub": 'A hexagon on the move. Time the launch - the corners sweep a wide arc.',
-     "start": (80, 300), "target": (880, 300),
-     "planets": [
-        {'x': 600, 'y': 300, 'r': 38, 'color': '#7a6fd0', 'label': 'Hex', 'shape': [[34, 0], [17, 29], [-17, 29], [-34, 0], [-17, -29], [17, -29]], 'orbit': {'cx': 480, 'cy': 300, 'radius': 120, 'speed': 0.25, 'phase': 0.0}},
-        {'x': 300, 'y': 450, 'r': 22, 'color': '#e08a3c', 'label': 'Low'},
-     ],
-     "fuel": [(533, 553)],
-     "par": 3, "max_burns": 5,
-     "cores": [(210, 493), (480, 567), (706, 458)]},
-    {"name": 'The Wedge', "sub": 'A triangle and a patrol. Pick your gap.',
-     "start": (70, 90), "target": (890, 510),
-     "planets": [
-        {'x': 480, 'y': 380, 'r': 38, 'color': '#c65b7a', 'label': 'Wedge', 'shape': [[0, -38], [33, 19], [-33, 19]]},
-        {'x': 250, 'y': 300, 'r': 20, 'color': '#3a9ad9', 'label': 'Sentry', 'path': {'pts': [[250, 300], [250, 500]], 'speed': 55.0, 'phase': 0.0}},
-     ],
-     "par": 3, "max_burns": 5,
-     "cores": [(121, 289), (299, 510), (612, 570)]},
-    {"name": 'Shard Storm', "sub": 'Two shaped worlds and a wormhole. Thread the storm.',
-     "start": (60, 520), "target": (900, 80),
-     "planets": [
-        {'x': 350, 'y': 380, 'r': 38, 'color': '#3a9ad9', 'label': 'Shard A', 'shape': [[0, -38], [33, 19], [-33, 19]]},
-        {'x': 640, 'y': 220, 'r': 38, 'color': '#e08a3c', 'label': 'Shard B', 'shape': [[0, -36], [34, -11], [21, 29], [-21, 29], [-34, -11]]},
-     ],
-     "wormholes": [(150, 120, 800, 480)],
-     "par": 3, "max_burns": 5,
-     "cores": [(423, 556), (189, 108), (511, 43)]},
-    {"name": 'Push Triangle', "sub": 'New: SHAPED REPULSORS push instead of pull. Thread the triangle gate.',
-     "start": (70, 300), "target": (890, 300),
-     "planets": [
-        {'x': 480, 'y': 180, 'r': 38, 'color': '#e08a3c', 'label': 'Post N', 'repel': True, 'shape': [[0, -38], [33, 19], [-33, 19]]},
-        {'x': 480, 'y': 420, 'r': 38, 'color': '#e08a3c', 'label': 'Post S', 'repel': True, 'shape': [[0, -38], [33, 19], [-33, 19]]},
-     ],
-     "par": 2, "max_burns": 4,
-     "cores": [(280, 270), (470, 243), (657, 263)]},
-    {"name": 'Diamond Push', "sub": 'A small diamond that pushes, a world that pulls. Ride both - dive under the diamond.',
-     "start": (70, 90), "target": (890, 510),
-     "planets": [
-        {'x': 480, 'y': 170, 'r': 38, 'color': '#d95f4b', 'label': 'Pusher', 'repel': True, 'shape': [[0, -24], [20, 0], [0, 24], [-20, 0]]},
-        {'x': 300, 'y': 430, 'r': 24, 'color': '#3a9ad9', 'label': 'Pull'},
-     ],
-     "par": 2, "max_burns": 4,
-     "cores": [(147, 314), (414, 523), (662, 494)]},
-    {"name": 'Pentagon Gate', "sub": 'The gate is a pentagon that pushes. Take the wormhole.',
-     "start": (70, 300), "target": (890, 300),
-     "planets": [
-        {'x': 480, 'y': 300, 'r': 38, 'color': '#e08a3c', 'label': 'Gate', 'repel': True, 'shape': [[0, -36], [34, -11], [21, 29], [-21, 29], [-34, -11]]},
-     ],
-     "wormholes": [(200, 510, 760, 90)],
-     "fuel": [(611, 143)],
-     "par": 2, "max_burns": 4,
-     "cores": [(415, 222), (719, 92), (515, 372)]},
-    {"name": 'Repulsor Patrol', "sub": 'A small triangle repulsor on patrol. Cross between its passes.',
-     "start": (70, 120), "target": (890, 480),
-     "planets": [
-        {'x': 480, 'y': 120, 'r': 38, 'color': '#e08a3c', 'label': 'Sweeper', 'repel': True, 'shape': [[0, -24], [21, 12], [-21, 12]], 'path': {'pts': [[480, 120], [480, 480]], 'speed': 25.0, 'phase': 0.0}},
-        {'x': 300, 'y': 300, 'r': 20, 'color': '#2ec4a6', 'label': 'Anchor'},
-     ],
-     "par": 3, "max_burns": 5,
-     "cores": [(291, 153), (492, 200), (676, 328)]},
-    {"name": 'The Star', "sub": 'A star that pushes, two worlds that pull. The sharpest gate yet.',
-     "start": (60, 60), "target": (900, 540),
-     "planets": [
-        {'x': 480, 'y': 170, 'r': 38, 'color': '#d95f4b', 'label': 'Star', 'repel': True, 'shape': [[0.0, -28.0], [7.4, -10.2], [26.6, -8.7], [12.0, 3.9], [16.5, 22.7], [0.0, 12.6], [-16.5, 22.7], [-12.0, 3.9], [-26.6, -8.7], [-7.4, -10.2]]},
-        {'x': 300, 'y': 440, 'r': 22, 'color': '#3a9ad9', 'label': 'Low'},
-        {'x': 680, 'y': 380, 'r': 22, 'color': '#2ec4a6', 'label': 'High'},
-     ],
-     "par": 3, "max_burns": 5,
-     "cores": [(154, 259), (323, 505), (608, 549)]},
+    {'name': 'Shards', 'intro': True, 'sub': 'New planet type: SHAPED planets are polygons, not circles. The gravity pulls from the middle - the corners bite.', 'start': (70, 300), 'target': (890, 300), 'planets': [{'x': 480, 'y': 300, 'r': 38, 'color': '#3a9ad9', 'label': 'Shard', 'shape': [[0, -38], [33, 19], [-33, 19]]}], 'barriers': [], 'par': 2, 'max_burns': 4, 'cores': [(247, 229), (462, 179), (684, 223)]},
+    {'name': 'The Diamond', 'intro': True, 'sub': 'A diamond world, and a wormhole past it.', 'start': (70, 300), 'target': (890, 300), 'planets': [{'x': 480, 'y': 300, 'r': 38, 'color': '#2ec4a6', 'label': 'Diamond', 'shape': [[0, -36], [30, 0], [0, 36], [-30, 0]]}], 'wormholes': [(300, 150, 660, 450)], 'barriers': [], 'par': 2, 'max_burns': 4, 'cores': [(251, 234), (469, 189), (690, 240)]},
+    {'name': 'Hex Field', 'intro': True, 'sub': 'A hexagon on the move. Time the launch - the corners sweep a wide arc.', 'start': (80, 300), 'target': (880, 300), 'planets': [{'x': 600, 'y': 300, 'r': 38, 'color': '#7a6fd0', 'label': 'Hex', 'shape': [[34, 0], [17, 29], [-17, 29], [-34, 0], [-17, -29], [17, -29]], 'orbit': {'cx': 480, 'cy': 300, 'radius': 120, 'speed': 0.25, 'phase': 0.0}}, {'x': 300, 'y': 450, 'r': 22, 'color': '#e08a3c', 'label': 'Low'}], 'fuel': [[533, 553]], 'barriers': [], 'par': 3, 'max_burns': 5, 'cores': [(260, 237), (464, 206), (673, 231)]},
+    {'name': 'The Wedge', 'intro': True, 'sub': 'A triangle and a patrol. Pick your gap.', 'start': (70, 90), 'target': (890, 510), 'planets': [{'x': 480, 'y': 300, 'r': 38, 'color': '#c65b7a', 'label': 'Wedge', 'shape': [[0, -38], [33, 19], [-33, 19]]}, {'x': 250, 'y': 300, 'r': 20, 'color': '#3a9ad9', 'label': 'Sentry', 'path': {'pts': [[250, 300], [250, 500]], 'speed': 55.0, 'phase': 0.0}}], 'barriers': [], 'par': 3, 'max_burns': 5, 'cores': [(289, 108), (532, 171), (733, 324)]},
+    {'name': 'Shard Storm', 'intro': True, 'sub': 'Two shaped worlds and a wormhole. Thread the storm.', 'start': (60, 520), 'target': (900, 80), 'planets': [{'x': 350, 'y': 380, 'r': 38, 'color': '#3a9ad9', 'label': 'Shard A', 'shape': [[0, -38], [33, 19], [-33, 19]]}, {'x': 640, 'y': 220, 'r': 38, 'color': '#e08a3c', 'label': 'Shard B', 'shape': [[0, -36], [34, -11], [21, 29], [-21, 29], [-34, -11]]}], 'wormholes': [(150, 120, 800, 480)], 'barriers': [], 'par': 3, 'max_burns': 5, 'cores': [(207, 343), (409, 192), (642, 98)]},
+    {'name': 'Push Triangle', 'intro': True, 'sub': 'New: SHAPED REPULSORS push instead of pull. Thread the triangle gate.', 'start': (70, 300), 'target': (890, 300), 'planets': [{'x': 480, 'y': 120, 'r': 38, 'color': '#e08a3c', 'label': 'Post N', 'repel': True, 'shape': [[0, -38], [33, 19], [-33, 19]]}, {'x': 480, 'y': 480, 'r': 38, 'color': '#e08a3c', 'label': 'Post S', 'repel': True, 'shape': [[0, -38], [33, 19], [-33, 19]]}], 'barriers': [], 'par': 2, 'max_burns': 4, 'cores': [(264, 369), (469, 421), (674, 369)]},
+    {'name': 'Diamond Push', 'intro': True, 'sub': 'A small diamond that pushes, a world that pulls. Ride both - dive under the diamond.', 'start': (70, 90), 'target': (890, 510), 'planets': [{'x': 480, 'y': 170, 'r': 38, 'color': '#d95f4b', 'label': 'Pusher', 'repel': True, 'shape': [[0, -24], [20, 0], [0, 24], [-20, 0]]}, {'x': 300, 'y': 430, 'r': 24, 'color': '#3a9ad9', 'label': 'Pull'}, {'x': 480, 'y': 300, 'r': 24, 'color': '#e08a3c', 'label': 'Block'}], 'barriers': [], 'par': 2, 'max_burns': 4, 'cores': [(292, 147), (511, 227), (687, 364)]},
+    {'name': 'Pentagon Gate', 'intro': True, 'sub': 'The gate stands open - fly straight through, or take the wormhole for a shortcut.', 'start': (70, 300), 'target': (890, 300), 'planets': [], 'wormholes': [(200, 510, 760, 90)], 'fuel': [[611, 143]], 'barriers': [], 'par': 2, 'max_burns': 4, 'cores': [(125, 400), (171, 480), (815, 184)]},
+    {'name': 'Repulsor Patrol', 'intro': True, 'sub': 'A small triangle repulsor on patrol. Cross between its passes.', 'start': (70, 120), 'target': (890, 480), 'planets': [{'x': 480, 'y': 120, 'r': 38, 'color': '#e08a3c', 'label': 'Sweeper', 'repel': True, 'shape': [[0, -24], [21, 12], [-21, 12]], 'path': {'pts': [[620, 120], [620, 480]], 'speed': 25.0, 'phase': 0.0}}, {'x': 480, 'y': 300, 'r': 20, 'color': '#2ec4a6', 'label': 'Anchor'}], 'barriers': [], 'par': 3, 'max_burns': 5, 'cores': [(297, 155), (524, 196), (697, 308)]},
+    {'name': 'The Star', 'intro': True, 'sub': 'A star that pushes, two worlds that pull. The sharpest gate yet.', 'start': (60, 60), 'target': (900, 540), 'planets': [{'x': 480, 'y': 130, 'r': 38, 'color': '#d95f4b', 'label': 'Star', 'repel': True, 'shape': [[0.0, -28.0], [7.4, -10.2], [26.6, -8.7], [12.0, 3.9], [16.5, 22.7], [0.0, 12.6], [-16.5, 22.7], [-12.0, 3.9], [-26.6, -8.7], [-7.4, -10.2]]}, {'x': 480, 'y': 450, 'r': 22, 'color': '#3a9ad9', 'label': 'Low'}, {'x': 760, 'y': 480, 'r': 22, 'color': '#2ec4a6', 'label': 'High'}], 'barriers': [], 'par': 3, 'max_burns': 5, 'cores': [(222, 215), (375, 388), (614, 532)]},
     {"name": 'Moving Dock', "sub": 'New: the DOCK moves now - it circles its anchor. Launch when the ring is where your line ends.',
      "start": (70, 300), "target": {'x': 910, 'y': 300, 'orbit': {'cx': 840, 'cy': 300, 'radius': 70, 'speed': 0.2, 'phase': 0.0}},
      "planets": [
@@ -538,7 +508,84 @@ LEVELS = [
      "fuel": [(447, 433)],
      "par": 3, "max_burns": 5,
      "cores": [(327, 404), (522, 445), (702, 468)]},
+    {"name": 'Blink', "sub": "Blink's gravity winks on and off. Fly while it is dark.",
+     "start": (70, 300), "target": (890, 300),
+     "planets": [
+        {'x': 480, 'y': 300, 'r': 30, 'color': '#3a9ad9', 'label': 'Blink', 'pulse': {'period': 4.0, 'on': 2.0, 'phase': 0.0}},
+     ],
+     "par": 2, "max_burns": 4,
+     "cores": [(241, 384), (460, 446), (688, 384)]},
+    {"name": 'Strobe Field', "sub": 'Two strobes, out of step. Thread the dark beats.',
+     "start": (60, 90), "target": (900, 510),
+     "planets": [
+        {'x': 300, 'y': 200, 'r': 24, 'color': '#e08a3c', 'label': 'Strobe A', 'pulse': {'period': 3.0, 'on': 1.5, 'phase': 0.0}},
+        {'x': 660, 'y': 400, 'r': 24, 'color': '#2ec4a6', 'label': 'Strobe B', 'pulse': {'period': 3.0, 'on': 1.5, 'phase': 1.5}},
+     ],
+     "par": 2, "max_burns": 4,
+     "cores": [(201, 266), (401, 408), (624, 501)]},
+    {'name': 'Pulse Gate', 'intro': True, 'sub': 'The gate posts push - but they blink. Thread the gap while it is dark.', 'start': (70, 300), 'target': (890, 300), 'planets': [{'x': 480, 'y': 120, 'r': 22, 'color': '#e08a3c', 'label': 'Post A', 'repel': True, 'pulse': {'period': 5.0, 'on': 2.5, 'phase': 0.0}}, {'x': 480, 'y': 480, 'r': 22, 'color': '#e08a3c', 'label': 'Post B', 'repel': True, 'pulse': {'period': 5.0, 'on': 2.5, 'phase': 0.0}}, {'x': 700, 'y': 150, 'r': 20, 'color': '#3a9ad9', 'label': 'Guide'}], 'barriers': [], 'par': 2, 'max_burns': 4, 'cores': [(251, 242), (428, 183), (619, 232)]},
+    {"name": 'The Metronome', "sub": 'It swings and it blinks. Count the beat.',
+     "start": (70, 90), "target": (890, 510),
+     "planets": [
+        {'x': 480, 'y': 300, 'r': 22, 'color': '#3a9ad9', 'label': 'Metronome', 'orbit': {'cx': 480, 'cy': 300, 'radius': 120, 'speed': 0.2, 'phase': -1.5708}, 'pulse': {'period': 6.0, 'on': 4.0, 'phase': 0.0}},
+        {'x': 700, 'y': 450, 'r': 20, 'color': '#e08a3c', 'label': 'Anchor'},
+     ],
+     "par": 3, "max_burns": 5,
+     "cores": [(175, 258), (314, 433), (556, 554)]},
+    {"name": 'Blackout', "sub": 'A dark triangle, a wormhole, and a dock that will not sit still.',
+     "start": (70, 300), "target": {'x': 880, 'y': 300, 'orbit': {'cx': 880, 'cy': 300, 'radius': 60, 'speed': 0.2, 'phase': 0.0}},
+     "planets": [
+        {'x': 480, 'y': 300, 'r': 34, 'color': '#c65b7a', 'label': 'Blackout', 'shape': [[0, -38], [33, 19], [-33, 19]], 'pulse': {'period': 4.0, 'on': 2.0, 'phase': 0.0}},
+     ],
+     "wormholes": [(150, 120, 800, 480)],
+     "par": 3, "max_burns": 5,
+     "cores": [(243, 163), (501, 91), (747, 178)]},
+    {"name": 'One Two Three', "sub": 'The cores are numbered. Collect them in order.',
+     "start": (70, 520), "target": (890, 80),
+     "planets": [
+        {'x': 350, 'y': 380, 'r': 30, 'color': '#3a9ad9', 'label': 'Bank A'},
+        {'x': 640, 'y': 220, 'r': 30, 'color': '#e08a3c', 'label': 'Bank B'},
+     ],
+     "core_order": True,
+     "par": 2, "max_burns": 4,
+     "cores": [(316, 564), (583, 494), (798, 322)]},
+    {'name': 'The Queue', 'intro': True, 'sub': 'Gate posts push. The cores wait in line.', 'start': (70, 300), 'target': (890, 300), 'planets': [{'x': 480, 'y': 120, 'r': 26, 'color': '#e08a3c', 'label': 'Post A', 'repel': True}, {'x': 480, 'y': 480, 'r': 26, 'color': '#e08a3c', 'label': 'Post B', 'repel': True}], 'barriers': [], 'core_order': True, 'par': 2, 'max_burns': 4, 'cores': [(259, 219), (468, 159), (675, 214)]},
+    {"name": 'Follow the Leader', "sub": 'The leader swings around. Follow it, in order.',
+     "start": (70, 90), "target": (890, 510),
+     "planets": [
+        {'x': 480, 'y': 300, 'r': 22, 'color': '#3a9ad9', 'label': 'Leader', 'orbit': {'cx': 480, 'cy': 300, 'radius': 120, 'speed': 0.2, 'phase': -1.5708}},
+        {'x': 700, 'y': 450, 'r': 20, 'color': '#e08a3c', 'label': 'Anchor'},
+     ],
+     "core_order": True,
+     "par": 3, "max_burns": 5,
+     "cores": [(182, 273), (334, 465), (593, 562)]},
+    {"name": 'Checkpoint Run', "sub": 'Through the wormhole, core by core, in order.',
+     "start": (70, 90), "target": (890, 510),
+     "planets": [
+        {'x': 480, 'y': 300, 'r': 24, 'color': '#3a9ad9', 'label': 'Heart'},
+        {'x': 700, 'y': 400, 'r': 20, 'color': '#e08a3c', 'label': 'Drift'},
+     ],
+     "wormholes": [(200, 510, 760, 90)],
+     "core_order": True,
+     "par": 3, "max_burns": 5,
+     "cores": [(389, 68), (716, 97), (513, 556)]},
+    {"name": 'Grand Tour', "sub": 'Everything you have learned, in order. Pad, blink, gate, dock.',
+     "start": {'x': 90, 'y': 300, 'orbit': {'cx': 90, 'cy': 300, 'radius': 70, 'speed': 0.25, 'phase': 0.0}}, "target": {'x': 890, 'y': 300, 'path': {'pts': [[890, 120], [890, 480]], 'speed': 55.0, 'phase': 0.0}},
+     "planets": [
+        {'x': 400, 'y': 300, 'r': 28, 'color': '#3a9ad9', 'label': 'Blink', 'pulse': {'period': 4.0, 'on': 2.0, 'phase': 0.0}},
+        {'x': 650, 'y': 300, 'r': 22, 'color': '#d95f4b', 'label': 'Bumper', 'repel': True},
+     ],
+     "fuel": [(522, 445)],
+     "core_order": True,
+     "par": 3, "max_burns": 5,
+     "cores": [(335, 389), (526, 425), (711, 458)]},
 ]
+
+
+# The campaign achievement counts the missions, so its text can never
+# go stale when the campaign grows.
+ACHIEVEMENTS = [(k, t, d.format(n=len(LEVELS)) if k == "campaign" else d)
+                for k, t, d in ACHIEVEMENTS]
 
 
 # ----------------------------------------------------------------------
@@ -568,16 +615,35 @@ def step_physics(x, y, vx, vy, planets, dt):
     return x, y, vx, vy
 
 
-def check_hit(x, y, planets, target, barriers=()):
-    """'crash' | 'dock' | 'lost' | None - same rules as the web edition."""
+def check_hit(x, y, planets, target, barriers=(), dock_pulses=None,
+              barrier_pulses=None, t=0.0):
+    """'crash' | 'dock' | 'lost' | None - same rules as the web edition.
+    `target` is one (x, y) dock point, or a list of them: a level
+    with several docks docks in ANY open one, so the preview must
+    check them all, not just the first. `dock_pulses` / `barrier_pulses`
+    are pulse specs parallel to `target` / `barriers` (None = always
+    on): a dock whose pulse is OFF at t does not dock, and a barrier
+    whose pulse is OFF at t does not crash. Defaults keep every
+    existing caller all-on."""
     for p in planets:
         if planet_crashed(x, y, p):
             return "crash"
-    if barriers and point_in_barriers(x, y, barriers):
-        return "crash"
-    tx, ty = target
-    if (x - tx) ** 2 + (y - ty) ** 2 < DOCK_RADIUS ** 2:
-        return "dock"
+    if barriers:
+        if barrier_pulses is None:
+            active = list(barriers)
+        else:
+            active = [poly for i, poly in enumerate(barriers)
+                      if pulse_on(barrier_pulses[i]
+                                  if i < len(barrier_pulses) else None, t)]
+        if active and point_in_barriers(x, y, active):
+            return "crash"
+    points = target if isinstance(target, list) else [target]
+    for idx, (tx, ty) in enumerate(points):
+        if dock_pulses is not None and not pulse_on(
+                dock_pulses[idx] if idx < len(dock_pulses) else None, t):
+            continue
+        if (x - tx) ** 2 + (y - ty) ** 2 < DOCK_RADIUS ** 2:
+            return "dock"
     if x < -LOST_MARGIN or x > WIDTH + LOST_MARGIN \
             or y < -LOST_MARGIN or y > HEIGHT + LOST_MARGIN:
         return "lost"
@@ -814,7 +880,9 @@ def polygon_is_simple(pts):
 def erase_from_barriers(barriers, clip):
     """Subtract `clip` (a rectangle [x0, y0, x1, y1] or a polygon
     list of points) from every barrier polygon. Returns the new
-    list of polygons."""
+    list of polygons. A moving barrier's pieces keep its motion -
+    the wall was cut, not stopped, so the pieces still ride the
+    same orbit or path."""
     if isinstance(clip, tuple) and len(clip) == 4 and \
             all(isinstance(v, (int, float)) for v in clip):
         clips = [[clip[0], clip[1]], [clip[2], clip[1]],
@@ -829,8 +897,22 @@ def erase_from_barriers(barriers, clip):
         else:
             clips = triangulate(clp) or [clp]
     out = []
-    for poly in barriers:
-        pieces = [poly]
+    for entry in barriers:
+        if isinstance(entry, dict):
+            pieces = [entry["poly"]]
+            for clp in clips:
+                nxt = []
+                for piece in pieces:
+                    nxt.extend(subtract_polygon(piece, clp))
+                pieces = nxt
+                if not pieces:
+                    break
+            motion = {k: entry[k] for k in ("orbit", "path")
+                      if k in entry}
+            for piece in pieces:
+                out.append({"poly": piece, **motion} if motion else piece)
+            continue
+        pieces = [entry]
         for clp in clips:
             nxt = []
             for piece in pieces:
@@ -861,21 +943,29 @@ def _polygon_is_convex(pts):
 
 
 def level_barriers(lv):
-    """Normalize a level dict's barriers to a list of polygons
-    (each a list of [x, y] points, clamped to the field). A barrier
-    covering the pad or the dock is dropped - the level would be
-    unplayable."""
+    """Normalize a level dict's barriers. A plain polygon stays a
+    list of points; a dict entry {"poly": [...], "orbit"/"path": ...}
+    is a moving barrier, normalized the same way with its motion
+    validated (a bad motion is dropped and the wall stays static).
+    A barrier covering the pad or the dock is dropped - the level
+    would be unplayable."""
     out = []
     start = lv.get("start")
     target = lv.get("target")
     start_xy = mover_xy(start) if start is not None else None
     target_xy = mover_xy(target) if target is not None else None
     for b in lv.get("barriers", [])[:BARRIER_MAX]:
-        if not isinstance(b, (list, tuple)):
+        if isinstance(b, dict):
+            raw = b.get("poly")
+            if not isinstance(raw, (list, tuple)):
+                continue
+        elif isinstance(b, (list, tuple)):
+            raw = b
+        else:
             continue
         pts = [[max(0.0, min(WIDTH, float(q[0]))),
                 max(0.0, min(HEIGHT, float(q[1])))]
-               for q in b[:BARRIER_MAX_PTS]
+               for q in raw[:BARRIER_MAX_PTS]
                if isinstance(q, (list, tuple)) and len(q) == 2]
         pts = clean_poly(pts)
         if len(pts) < 3 or abs(polygon_area(pts)) < BARRIER_MIN_AREA:
@@ -886,8 +976,130 @@ def level_barriers(lv):
         if target_xy is not None and point_in_polygon(target_xy[0],
                                                       target_xy[1], pts):
             continue
-        out.append(pts)
+        if isinstance(b, dict):
+            entry = {"poly": pts}
+            pulse = _norm_pulse(b.get("pulse"))
+            if pulse is not None:
+                entry["pulse"] = pulse
+            try:
+                orb = _code_orbit(b.get("orbit"))
+            except ValueError:
+                orb = None
+            if orb is not None:
+                entry["orbit"] = orb
+            try:
+                pth = _code_path(b.get("path"))
+            except ValueError:
+                pth = None
+            if pth is not None:
+                entry["path"] = pth
+            if "path" in entry:
+                entry.pop("orbit", None)   # one motion type, path wins
+            out.append(entry if "orbit" in entry or "path" in entry
+                       or "pulse" in entry else pts)
+        else:
+            out.append(pts)
     return out
+
+
+def _pickup_copy(entry):
+    """A core/fuel entry deep-copied for the editor: a plain [x, y]
+    stays a list, a moving dict keeps its orbit/path."""
+    if isinstance(entry, dict):
+        return normalize_mover(entry)
+    return [entry[0], entry[1]]
+
+
+def _pickup_out(entry):
+    """A core/fuel entry for a saved level: a plain (x, y) tuple
+    when static, a dict with its orbit/path when it moves."""
+    mv = normalize_mover(entry)
+    if mv.get("orbit") or mv.get("path") or mv.get("pulse"):
+        out = {"x": mv["x"], "y": mv["y"]}
+        if mv.get("orbit"):
+            out["orbit"] = mv["orbit"]
+        if mv.get("path"):
+            out["path"] = mv["path"]
+        if mv.get("pulse"):
+            out["pulse"] = dict(mv["pulse"])
+        return out
+    return (mv["x"], mv["y"])
+
+
+def _pickup_pos(entry, t):
+    """A core/fuel entry's position at time t."""
+    return mover_at(normalize_mover(entry), t)
+
+
+def _barrier_poly(entry):
+    """The stored (t=0) polygon of a barrier entry, plain or moving."""
+    if isinstance(entry, dict):
+        return entry["poly"]
+    return entry
+
+
+def _barrier_moves(entry):
+    """True when a barrier entry rides an orbit or a path."""
+    return isinstance(entry, dict) and bool(entry.get("orbit")
+                                           or entry.get("path"))
+
+
+def barrier_centroid(poly):
+    """The center of a barrier polygon (the point its orbit/path
+    is measured from)."""
+    return (sum(q[0] for q in poly) / len(poly),
+            sum(q[1] for q in poly) / len(poly))
+
+
+def barrier_poly_at(entry, t):
+    """A barrier's polygon at mission time t: static barriers are
+    unchanged; moving ones translate so the whole wall rides its
+    orbit/path (the mover's position is the wall's offset from
+    where it started, so a cut-up wall keeps moving as one piece)."""
+    if not _barrier_moves(entry):
+        return _barrier_poly(entry)
+    poly = entry["poly"]
+    x0, y0 = mover_at(entry, 0.0)
+    x, y = mover_at(entry, t)
+    dx, dy = x - x0, y - y0
+    return [[q[0] + dx, q[1] + dy] for q in poly]
+
+
+def barriers_at(barriers, t):
+    """Every barrier polygon at mission time t."""
+    return [barrier_poly_at(b, t) for b in barriers]
+
+
+def _barrier_copy(entry):
+    """A deep copy of a barrier entry (plain polygon or moving dict)."""
+    if not isinstance(entry, dict):
+        return [list(q) for q in entry]
+    out = {"poly": [list(q) for q in entry["poly"]]}
+    if entry.get("pulse"):
+        out["pulse"] = dict(entry["pulse"])
+    if entry.get("orbit"):
+        out["orbit"] = dict(entry["orbit"])
+    if entry.get("path"):
+        out["path"] = {"pts": [list(q) for q in entry["path"]["pts"]],
+                       "speed": entry["path"].get("speed", 60.0),
+                       "phase": entry["path"].get("phase", 0.0),
+                       "loop": entry["path"].get("loop") is True}
+    return out
+
+
+def _barrier_to_code(entry):
+    """A barrier for a share code: a plain polygon list, or a dict
+    with its orbit/path when it moves."""
+    if isinstance(entry, dict):
+        out = {"poly": [[q[0], q[1]] for q in entry["poly"]]}
+        if entry.get("pulse"):
+            out["pulse"] = dict(entry["pulse"])
+        if entry.get("orbit"):
+            out["orbit"] = entry["orbit"]
+        if entry.get("path"):
+            out["path"] = entry["path"]
+        return out
+    return [[q[0], q[1]] for q in entry]
 
 
 def path_position(pts, speed, phase, t, loop=False):
@@ -945,6 +1157,9 @@ def normalize_mover(value):
                           "speed": value["path"].get("speed", 60.0),
                           "phase": value["path"].get("phase", 0.0),
                           "loop": value["path"].get("loop") is True}
+        pulse = _norm_pulse(value.get("pulse"))
+        if pulse is not None:
+            mv["pulse"] = pulse
         return mv
     return {"x": float(value[0]), "y": float(value[1])}
 
@@ -973,10 +1188,50 @@ def mover_xy(spec):
     return mover_at(spec, 0.0)
 
 
+def _clamp_orbit_speed(v):
+    """An orbit speed in the editor's range: -1.5..1.5 rad/s, and
+    never a dead stop - a speed too close to zero snaps to 0.05,
+    the same rule the wheel uses (a frozen orbit is a static
+    planet, which the Planet tool already makes)."""
+    v = max(-1.5, min(1.5, float(v)))
+    if abs(v) < 0.025:
+        v = 0.05
+    return round(v, 2)
+
+
+def _clamp_path_speed(v):
+    """A path speed in the editor's range: 5..300 px/s."""
+    return round(max(5.0, min(300.0, float(v))), 1)
+
+
+def _ed_motion_parts(spec):
+    """Label parts for one moving/pulsing editor object (a mover
+    dict, a core/fuel dict, or a wormhole mouth): its orbit
+    readout, path readout and pulse readout, in the planet style
+    ("orbit 120 speed +0.25", "path 3pts speed 60", "PULSE 4/2s").
+    A plain [x, y] entry has no parts."""
+    if not isinstance(spec, dict):
+        return []
+    parts = []
+    if spec.get("orbit"):
+        parts.append(f'orbit {spec["orbit"]["radius"]:.0f}'
+                     f' speed {spec["orbit"]["speed"]:+.2f}')
+    if spec.get("path"):
+        seg = (f'path {len(spec["path"]["pts"])}pts'
+               f' speed {spec["path"]["speed"]:.0f}')
+        if spec["path"].get("loop"):
+            seg += " LOOP"
+        parts.append(seg)
+    if spec.get("pulse"):
+        parts.append(f'PULSE {spec["pulse"]["period"]:g}/'
+                     f'{spec["pulse"]["on"]:g}s')
+    return parts
+
+
 def _mover_out(mv):
     """An editor mover as a level start/target: a plain (x, y) tuple
     when static, a dict with its orbit/path when it moves."""
-    if mv.get("orbit") or mv.get("path"):
+    if mv.get("orbit") or mv.get("path") or mv.get("pulse"):
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = dict(mv["orbit"])
@@ -985,6 +1240,8 @@ def _mover_out(mv):
                            "speed": mv["path"].get("speed", 60.0),
                            "phase": mv["path"].get("phase", 0.0),
                            "loop": mv["path"].get("loop") is True}
+        if mv.get("pulse"):
+            out["pulse"] = dict(mv["pulse"])
         return out
     return (mv["x"], mv["y"])
 
@@ -1069,6 +1326,44 @@ def _norm_shape(raw):
     return pts
 
 
+def _norm_pulse(raw):
+    """A validated pulse dict {"period", "on", "phase"}, or None.
+    period = full cycle in seconds (1..30), on = gravity-on seconds
+    per cycle (0.5..period), phase = cycle offset (0..period)."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        period = float(raw.get("period", 4.0))
+        on = float(raw.get("on", 2.0))
+        phase = float(raw.get("phase", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (period, on, phase)):
+        return None
+    period = max(1.0, min(30.0, period))
+    on = max(0.5, min(period, on))
+    phase = max(0.0, min(period, phase))
+    return {"period": round(period, 2), "on": round(on, 2),
+            "phase": round(phase, 2)}
+
+
+def pulse_on(pu, t):
+    """True when a pulse spec is in its ON phase at time t. A spec
+    of None / empty (no pulse) is always on. Defaults match the
+    shared pulse default {"period": 4.0, "on": 2.0, "phase": 0.0}."""
+    if not isinstance(pu, dict) or not pu:
+        return True
+    try:
+        period = float(pu.get("period", 4.0))
+        on = float(pu.get("on", 2.0))
+        phase = float(pu.get("phase", 0.0))
+    except (TypeError, ValueError):
+        return True
+    if period <= 0:
+        return True
+    return (t + phase) % period < on
+
+
 def planet_snapshot(specs, t):
     """Planet tuples (x, y, r, mu, color, label, shape) at mission
     time t. Specs are dicts; a spec with an 'orbit' moves on its
@@ -1093,6 +1388,14 @@ def planet_snapshot(specs, t):
         mu = GRAV_K * r * r
         if sp.get("repel"):
             mu = -mu   # repulsor: same strength, pushes instead of pulls
+        if sp.get("pulse"):
+            # gravity blinks: on for `on` seconds of each `period`,
+            # off for the rest - the ship sails straight through
+            # while it is off, so timing the launch matters
+            pu = sp["pulse"]
+            if (t + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
+                    >= pu.get("on", 2.0):
+                mu = 0.0
         shape = None
         if sp.get("shape"):
             shape = shape_abs_points(px, py, sp["shape"])
@@ -1100,47 +1403,75 @@ def planet_snapshot(specs, t):
     return out
 
 
-def wormhole_step(x, y, wormholes, skip=-1):
+def wormhole_step(x, y, wormholes, skip=-1, entries=None, t=0.0):
     """If (x, y) is inside a wormhole mouth, return the other end.
     skip is a pair index to ignore: the cooldown only blocks
     re-entering the pair just warped through (without it, a ship
     standing in the exit mouth would warp straight back). A
     different pair is never blocked, so two pairs side by side
-    both work. Returns (x, y, warped, pair)."""
+    both work. `entries` is the parallel list of wormhole entries
+    (plain tuples or per-mouth dicts): a mouth whose pulse is OFF
+    at t cannot warp - a probe entering it stays put. Without
+    entries every mouth is on. Returns (x, y, warped, pair)."""
     for k, (ax, ay, bx, by) in enumerate(wormholes):
         if k == skip:
             continue
+        pu_a = pu_b = None
+        if entries is not None and k < len(entries):
+            e = entries[k]
+            if isinstance(e, dict):
+                a = e.get("a")
+                b = e.get("b")
+                pu_a = a.get("pulse") if isinstance(a, dict) else None
+                pu_b = b.get("pulse") if isinstance(b, dict) else None
         if (x - ax) ** 2 + (y - ay) ** 2 < WORMHOLE_RADIUS ** 2:
-            return bx, by, True, k
+            if pulse_on(pu_a, t):
+                return bx, by, True, k
         if (x - bx) ** 2 + (y - by) ** 2 < WORMHOLE_RADIUS ** 2:
-            return ax, ay, True, k
+            if pulse_on(pu_b, t):
+                return ax, ay, True, k
     return x, y, False, -1
 
 
 def predict_path(x, y, vx, vy, specs, target, t0=0.0, wormholes=(),
                  wh_cd=0.0, wh_pair=-1, steps=600, dt=1.0 / 60.0,
-                 barriers=()):
+                 barriers=(), targets=None):
     """Simulate ahead; returns (points, outcome). Planet positions and
     wormholes are simulated too, so the preview stays honest on the
-    moving levels."""
+    moving levels. `targets` is the list of dock specs to check (all
+    open docks); when omitted only `target` is checked."""
     points = [(x, y)]
     cd = wh_cd
     last_pair = wh_pair
+    moving_b = any(_barrier_moves(b) for b in barriers)
+    moving_wh = any(_wormhole_moves(w) for w in wormholes)
+    dock_specs = targets if targets is not None else [target]
     for i in range(steps):
         t = t0 + (i + 1) * dt
         planets = planet_snapshot(specs, t)
         x, y, vx, vy = step_physics(x, y, vx, vy, planets, dt)
         cd = max(0.0, cd - dt)
         if wormholes:
+            wh = wormholes_at(wormholes, t)
             x, y, warped, k = wormhole_step(
-                x, y, wormholes, skip=last_pair if cd > 0.0 else -1)
+                x, y, wh, skip=last_pair if cd > 0.0 else -1,
+                entries=wormholes, t=t)
             if warped:
                 cd = WORMHOLE_COOLDOWN
                 last_pair = k
                 points.append(None)      # trail break at the jump
         if i % 3 == 0:
             points.append((x, y))
-        outcome = check_hit(x, y, planets, mover_at(target, t), barriers)
+        outcome = check_hit(x, y, planets,
+                            [mover_at(ds, t) for ds in dock_specs],
+                            barriers_at(barriers, t) if barriers else (),
+                            dock_pulses=[ds.get("pulse")
+                                         if isinstance(ds, dict) else None
+                                         for ds in dock_specs],
+                            barrier_pulses=[
+                                b.get("pulse") if isinstance(b, dict)
+                                else None for b in barriers],
+                            t=t)
         if outcome:
             points.append((x, y))
             return points, outcome
@@ -1163,6 +1494,10 @@ def level_specs(lv):
                               "loop": p["path"].get("loop") is True}
             if p.get("repel"):
                 sp["repel"] = True
+            if p.get("pulse"):
+                pulse = _norm_pulse(p["pulse"])
+                if pulse is not None:
+                    sp["pulse"] = pulse
             if p.get("shape"):
                 shape = _norm_shape(p["shape"])
                 if shape is not None:
@@ -1179,7 +1514,150 @@ def level_specs(lv):
 
 
 def level_wormholes(lv):
-    return [tuple(w) for w in lv.get("wormholes", [])]
+    """A level's wormhole pairs: plain 4-tuples stay plain; dicts
+    become moving pairs (orbit/path). Malformed entries are dropped."""
+    out = []
+    for w in lv.get("wormholes", []):
+        n = _norm_wormhole(w)
+        if n is not None:
+            out.append(n)
+    return out
+
+
+def _wormhole_moves(entry):
+    """True when a wormhole entry has a moving mouth: either mouth
+    rides an orbit or a path. One mouth can move while the other
+    sits still, or both can move on their own routes."""
+    if not isinstance(entry, dict):
+        return False
+    for mouth in ("a", "b"):
+        mv = entry.get(mouth)
+        if isinstance(mv, dict) and (mv.get("orbit") or mv.get("path")):
+            return True
+    return False
+
+
+def _wormhole_base(entry):
+    """The stored (t=0) 4-tuple of a wormhole entry, plain or moving."""
+    return wormhole_at(entry, 0.0)
+
+
+def wormhole_at(entry, t):
+    """A wormhole pair's 4-tuple at mission time t: each mouth is
+    evaluated on its own mover, so one mouth can orbit while the
+    other sits still, or both can move on different routes."""
+    if isinstance(entry, dict):
+        ax, ay = mover_at(entry["a"], t)
+        bx, by = mover_at(entry["b"], t)
+        return (ax, ay, bx, by)
+    return tuple(entry)
+
+
+def wormholes_at(specs, t):
+    """Every wormhole pair at mission time t."""
+    return [wormhole_at(w, t) for w in specs]
+
+
+def _norm_wormhole(entry):
+    """A wormhole entry normalized: a plain 4-tuple stays one; a dict
+    with movers "a" and "b" becomes a per-mouth pair dict (a mouth
+    with no motion is a plain {"x","y"}). A pair with no moving
+    mouth becomes a plain 4-tuple. Returns None when malformed."""
+    if isinstance(entry, dict):
+        if "a" not in entry or "b" not in entry:
+            return None
+        try:
+            a = _code_mover(entry["a"], "wormhole A")
+            b = _code_mover(entry["b"], "wormhole B")
+        except ValueError:
+            return None
+        a = normalize_mover(a)
+        b = normalize_mover(b)
+        if not (a.get("orbit") or a.get("path")
+                or b.get("orbit") or b.get("path")
+                or a.get("pulse") or b.get("pulse")):
+            ax, ay = mover_at(a, 0.0)
+            bx, by = mover_at(b, 0.0)
+            return (ax, ay, bx, by)
+        return {"a": a, "b": b}
+    if isinstance(entry, (list, tuple)) and len(entry) == 4:
+        try:
+            return tuple(float(v) for v in entry)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _wormhole_copy(entry):
+    """A deep copy of a wormhole entry (plain tuple or per-mouth dict)."""
+    if isinstance(entry, dict):
+        return {"a": normalize_mover(entry["a"]),
+                "b": normalize_mover(entry["b"])}
+    return list(entry)
+
+
+def _wormhole_to_code(entry):
+    """A wormhole for a share code: a plain 4-element list, or a dict
+    with a mover per mouth (a plain [x, y] when that mouth is
+    static, a dict with its orbit/path when it moves)."""
+    if isinstance(entry, dict):
+        return {"a": _mover_to_code(entry["a"]),
+                "b": _mover_to_code(entry["b"])}
+    return list(entry)
+
+
+def level_starts(lv):
+    """A level's start pads as a list of mover dicts. Old levels
+    carry a single "start"; new ones carry "starts". At least one
+    pad, at most STARTS_MAX."""
+    raw = lv.get("starts")
+    if isinstance(raw, list) and raw:
+        out = [normalize_mover(s) for s in raw[:STARTS_MAX]]
+    else:
+        out = [normalize_mover(lv.get("start", (80, 300)))]
+    return out or [normalize_mover((80, 300))]
+
+
+def level_targets(lv):
+    """A level's docks as a list of mover dicts. Old levels carry
+    a single "target"; new ones carry "targets"."""
+    raw = lv.get("targets")
+    if isinstance(raw, list) and raw:
+        out = [normalize_mover(t) for t in raw[:DOCKS_MAX]]
+    else:
+        out = [normalize_mover(lv.get("target", (880, 300)))]
+    return out or [normalize_mover((880, 300))]
+
+
+def level_probes(lv):
+    """How many probes spawn (1..number of pads). Fewer probes
+    than pads means the spawn pads are picked at random."""
+    try:
+        n = int(lv.get("probes", 1))
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(len(level_starts(lv)), n))
+
+
+def level_probe_par(lv):
+    """Least probes that must dock to complete the level: at least
+    1, at most the number of docks and the number of probes."""
+    try:
+        n = int(lv.get("probe_par", 1))
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(len(level_targets(lv)), level_probes(lv), n))
+
+
+def level_probe_mode(lv):
+    """A level's probe mode: "seq" (one at a time) or "sim" (all
+    at once). Anything else, and single-probe levels, read as seq."""
+    m = lv.get("probe_mode", PROBE_MODE_SEQ)
+    if m not in (PROBE_MODE_SEQ, PROBE_MODE_SIM):
+        return PROBE_MODE_SEQ
+    if level_probes(lv) <= 1:
+        return PROBE_MODE_SEQ
+    return m
 
 
 # ----------------------------------------------------------------------
@@ -1195,20 +1673,22 @@ def _mover_to_code(value):
     """A start/target for a share code: a plain [x, y] when static,
     a dict with its orbit/path when it moves."""
     mv = normalize_mover(value)
-    if mv.get("orbit") or mv.get("path"):
+    if mv.get("orbit") or mv.get("path") or mv.get("pulse"):
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = mv["orbit"]
         if mv.get("path"):
             out["path"] = mv["path"]
+        if mv.get("pulse"):
+            out["pulse"] = dict(mv["pulse"])
         return out
     return [mv["x"], mv["y"]]
 
 
 def level_to_code(lv):
     payload = {"name": str(lv["name"]), "sub": str(lv.get("sub", "")),
-               "start": _mover_to_code(lv["start"]),
-               "target": _mover_to_code(lv["target"]),
+               "starts": [_mover_to_code(s) for s in level_starts(lv)],
+               "targets": [_mover_to_code(t) for t in level_targets(lv)],
                "par": int(lv["par"]), "max_burns": int(lv["max_burns"]),
                "planets": [{"x": p["x"], "y": p["y"], "r": p["r"],
                             "color": p.get("color", "#3fa7ff"),
@@ -1216,13 +1696,25 @@ def level_to_code(lv):
                             **({"orbit": p["orbit"]} if "orbit" in p else {}),
                             **({"path": p["path"]} if "path" in p else {}),
                             **({"repel": True} if p.get("repel") else {}),
+                            **({"pulse": p["pulse"]} if p.get("pulse") else {}),
                             **({"shape": p["shape"]} if p.get("shape") else {})}
                            for p in level_specs(lv)],
-               "cores": [[c[0], c[1]] for c in lv["cores"]],
-               "fuel": [[f[0], f[1]] for f in lv.get("fuel", [])],
-               "wormholes": [list(w) for w in level_wormholes(lv)],
-               "barriers": [[[q[0], q[1]] for q in poly]
-                            for poly in level_barriers(lv)]}
+               "cores": [_mover_to_code(c) for c in lv["cores"]],
+               "fuel": [_mover_to_code(f) for f in lv.get("fuel", [])],
+               "wormholes": [_wormhole_to_code(w)
+                            for w in level_wormholes(lv)],
+               "barriers": [_barrier_to_code(b)
+                            for b in level_barriers(lv)]}
+    if lv.get("core_order"):
+        payload["core_order"] = True
+    if level_probes(lv) > 1:
+        payload["probes"] = level_probes(lv)
+    if level_probe_par(lv) > 1:
+        payload["probe_par"] = level_probe_par(lv)
+    if level_probe_mode(lv) == PROBE_MODE_SIM:
+        payload["probe_mode"] = PROBE_MODE_SIM
+    if lv.get("time_limit", FLIGHT_TIMEOUT) != FLIGHT_TIMEOUT:
+        payload["time_limit"] = float(lv["time_limit"])
     raw = json.dumps(payload, separators=(",", ":"),
                      sort_keys=True).encode("utf-8")
     return LEVEL_CODE_PREFIX + base64.urlsafe_b64encode(
@@ -1261,12 +1753,12 @@ def _code_orbit(orb):
 def _code_path(pth):
     """A validated path dict, or None when it is not one."""
     if not isinstance(pth, dict) or not isinstance(pth.get("pts"), list) \
-            or not 2 <= len(pth["pts"]) <= 20:
+            or len(pth["pts"]) < 2:
         return None
     path = {
         "pts": [[_code_num(q[0], 0, WIDTH, "path x"),
                  _code_num(q[1], 0, HEIGHT, "path y")]
-                for q in pth["pts"]
+                for q in pth["pts"][:20]
                 if isinstance(q, (list, tuple)) and len(q) == 2],
         "speed": _code_num(pth.get("speed", 60), 5, 300, "path speed"),
         "phase": _code_num(pth.get("phase", 0), 0, 1, "path phase")}
@@ -1290,7 +1782,10 @@ def _code_mover(value, what):
         pth = _code_path(value.get("path"))
         if pth is not None:
             mv["path"] = pth
-        if "orbit" in mv or "path" in mv:
+        pulse = _norm_pulse(value.get("pulse"))
+        if pulse is not None:
+            mv["pulse"] = pulse
+        if "orbit" in mv or "path" in mv or "pulse" in mv:
             return mv
         return (mv["x"], mv["y"])
     return _code_point(value, what)
@@ -1314,18 +1809,41 @@ def code_to_level(code):
         raise ValueError("the code is corrupted or incomplete")
     if not isinstance(data, dict):
         raise ValueError("the code doesn't contain a level")
-    for field in ("planets", "cores", "wormholes", "barriers"):
+    for field in ("planets", "cores", "wormholes", "barriers", "fuel"):
         if field in data and not isinstance(data[field], list):
             raise ValueError(f"the code's {field} are malformed")
 
     name = str(data.get("name", "Shared mission"))[:60].strip() \
         or "Shared mission"
     sub = str(data.get("sub", ""))[:120]
-    start = _code_mover(data.get("start"), "start")
-    target = _code_mover(data.get("target"), "target")
+    # new codes carry "starts"/"targets" lists; old codes carry a
+    # single "start"/"target" - both read the same way
+    raw_starts = data.get("starts")
+    if isinstance(raw_starts, list) and raw_starts:
+        starts = [_code_mover(s, "start")
+                  for s in raw_starts[:STARTS_MAX]]
+    else:
+        starts = [_code_mover(data.get("start"), "start")]
+    raw_targets = data.get("targets")
+    if isinstance(raw_targets, list) and raw_targets:
+        targets = [_code_mover(t, "target")
+                   for t in raw_targets[:DOCKS_MAX]]
+    else:
+        targets = [_code_mover(data.get("target"), "target")]
+    start = starts[0]
+    target = targets[0]
     par = int(_code_num(data.get("par", 2), 1, 20, "par"))
     burns = int(_code_num(data.get("max_burns", 4), 2, 20, "max burns"))
     burns = max(par, burns)
+    probes = int(_code_num(data.get("probes", 1), 1, STARTS_MAX,
+                           "probes"))
+    probes = max(1, min(len(starts), probes))
+    probe_par = int(_code_num(data.get("probe_par", 1), 1, DOCKS_MAX,
+                              "probe par"))
+    probe_par = max(1, min(len(targets), probes, probe_par))
+    probe_mode = data.get("probe_mode", PROBE_MODE_SEQ)
+    if probe_mode not in (PROBE_MODE_SEQ, PROBE_MODE_SIM):
+        probe_mode = PROBE_MODE_SEQ
 
     planets = []
     for i, p in enumerate(data.get("planets", [])[:24]):
@@ -1339,9 +1857,12 @@ def code_to_level(code):
                   "y": _code_num(p.get("y"), 0, HEIGHT, "planet y"),
                   "r": _code_num(p.get("r"), 12, 70, "planet radius"),
                   "color": color,
-                  "label": str(p.get("label", ""))[:24]}
+                  "label": str(p.get("label", ""))[:18]}
         if p.get("repel") is True:
             planet["repel"] = True
+        pulse = _norm_pulse(p.get("pulse"))
+        if pulse is not None:
+            planet["pulse"] = pulse
         orb = _code_orbit(p.get("orbit"))
         if orb is not None:
             planet["orbit"] = orb
@@ -1355,12 +1876,40 @@ def code_to_level(code):
                 math.hypot(dx, dy) for dx, dy in shape)))
         planets.append(planet)
 
-    cores = [_code_point(c, "core") for c in data.get("cores", [])[:24]]
+    cores = [_code_mover(c, "core") for c in data.get("cores", [])[:24]]
 
-    fuel = [_code_point(f, "fuel") for f in data.get("fuel", [])[:FUEL_MAX]]
+    fuel = [_code_mover(f, "fuel")
+            for f in data.get("fuel", [])[:FUEL_MAX]]
 
     wormholes = []
     for w in data.get("wormholes", [])[:8]:
+        if isinstance(w, dict):
+            # a per-mouth pair: each mouth is a mover
+            if "a" not in w or "b" not in w:
+                raise ValueError("a wormhole in the code is malformed")
+            try:
+                a = _code_mover(w["a"], "wormhole A")
+                b = _code_mover(w["b"], "wormhole B")
+            except ValueError:
+                raise ValueError("a wormhole in the code is malformed")
+            n = _norm_wormhole({"a": a, "b": b})
+            if n is None:
+                raise ValueError("a wormhole in the code is malformed")
+            if isinstance(n, dict):
+                # a mouth orbit must stay in the field: a warp to
+                # an off-field mouth strands the probe
+                for mv in (n["a"], n["b"]):
+                    orb = mv.get("orbit") if isinstance(mv, dict) else None
+                    if orb is not None and (
+                            orb["cx"] - orb["radius"] < 0
+                            or orb["cx"] + orb["radius"] > WIDTH
+                            or orb["cy"] - orb["radius"] < 0
+                            or orb["cy"] + orb["radius"] > HEIGHT):
+                        raise ValueError(
+                            "a wormhole orbit in the code leaves "
+                            "the field")
+            wormholes.append(n)
+            continue
         if not isinstance(w, (list, tuple)) or len(w) != 4:
             raise ValueError("a wormhole in the code is malformed")
         wormholes.append((_code_num(w[0], 0, WIDTH, "wormhole x"),
@@ -1368,8 +1917,42 @@ def code_to_level(code):
                           _code_num(w[2], 0, WIDTH, "wormhole x"),
                           _code_num(w[3], 0, HEIGHT, "wormhole y")))
 
+    # a core or fuel canister on a wormhole mouth is uncollectable -
+    # the warp (17 px) swallows the ship before it can reach the
+    # pickup (19 px) - so a code that puts one there is rejected,
+    # the same rule the editor's Core tool enforces. Checked at
+    # the mouths' t=0 positions, moving mouths included.
+    for c in cores:
+        if _near_wormhole(*_pickup_pos(c, 0.0), wormholes, dist=41.0):
+            raise ValueError("a core in the code sits on a wormhole mouth")
+    for f in fuel:
+        if _near_wormhole(*_pickup_pos(f, 0.0), wormholes, dist=41.0):
+            raise ValueError("a fuel canister in the code sits on a wormhole mouth")
+
     raw_barriers = []
     for b in data.get("barriers", [])[:BARRIER_MAX]:
+        if isinstance(b, dict):
+            raw_poly = b.get("poly", [])
+            if not isinstance(raw_poly, (list, tuple)):
+                raise ValueError("a barrier in the code is malformed")
+            pts = [[_code_num(q[0], 0, WIDTH, "barrier x"),
+                    _code_num(q[1], 0, HEIGHT, "barrier y")]
+                   for q in raw_poly[:BARRIER_MAX_PTS]
+                   if isinstance(q, (list, tuple)) and len(q) == 2]
+            entry = {"poly": pts}
+            pulse = _norm_pulse(b.get("pulse"))
+            if pulse is not None:
+                entry["pulse"] = pulse
+            orb = _code_orbit(b.get("orbit"))
+            if orb is not None:
+                entry["orbit"] = orb
+            pth = _code_path(b.get("path"))
+            if pth is not None:
+                entry["path"] = pth
+            if "path" in entry:
+                entry.pop("orbit", None)   # one motion type, path wins
+            raw_barriers.append(entry)
+            continue
         if not isinstance(b, (list, tuple)):
             raise ValueError("a barrier in the code is malformed")
         pts = [[_code_num(q[0], 0, WIDTH, "barrier x"),
@@ -1380,10 +1963,19 @@ def code_to_level(code):
     barriers = level_barriers({"barriers": raw_barriers,
                                "start": start, "target": target})
 
-    return {"name": name, "sub": sub, "start": start, "target": target,
-            "par": par, "max_burns": burns, "planets": planets,
-            "cores": cores, "fuel": fuel,
-            "wormholes": wormholes, "barriers": barriers}
+    lv = {"name": name, "sub": sub, "start": start, "target": target,
+          "starts": starts, "targets": targets,
+          "probes": probes, "probe_par": probe_par,
+          "probe_mode": probe_mode,
+          "par": par, "max_burns": burns, "planets": planets,
+          "cores": cores, "fuel": fuel,
+          "wormholes": wormholes, "barriers": barriers}
+    if data.get("core_order") is True:
+        lv["core_order"] = True
+    if data.get("time_limit") is not None:
+        lv["time_limit"] = float(_code_num(data.get("time_limit"),
+                                           10, 60, "time limit"))
+    return lv
 
 
 # ----------------------------------------------------------------------
@@ -1443,6 +2035,13 @@ class Beeper:
 EDITOR_HELP_TEXT = (
     "Drag planets to move them - wheel over a planet "
     "resizes it - wormholes go in pairs (A, then B). "
+    "Select tool: click anything to select it (planet, pad, "
+    "dock, core, fuel, wormhole, wall), drag it to move it, "
+    "click empty space to deselect, Delete removes it. "
+    "Start and Dock tools add extra pads and docks (up to 4 "
+    "each) - the Probes row below sets how many probes spawn, "
+    "how many must dock (probe par), and whether they fly one "
+    "at a time or all at once. "
     "Orbit tool: click a planet, then its center point; "
     "wheel = orbit size, Shift+wheel = speed. "
     "Shift+click a planet (Planet tool) toggles REPEL: "
@@ -1457,6 +2056,19 @@ EDITOR_HELP_TEXT = (
     "Orbit and Path also work on the PAD and the DOCK: "
     "click one to arm it, then click its center or "
     "waypoints - the pad and the dock can move too. "
+    "Orbit and Path also work on BARRIERS: click a wall "
+    "to arm it, then click its orbit center or waypoints "
+    "- the wall slides along, and the ship crashes into "
+    "it wherever it is. "
+    "Orbit and Path also work on CORES and FUEL: click one "
+    "to arm it, then click its center or waypoints - the "
+    "pickup rides along, and the ship collects it wherever "
+    "it is. "
+    "Orbit and Path also work on WORMHOLES, one mouth at a "
+    "time: click a mouth to arm it, then click its center or "
+    "waypoints - that mouth moves on its own while the other "
+    "stays put, and the ship warps through them wherever "
+    "they are. "
     "Shape tool: click corners to draw a custom-shaped "
     "planet, then click the first corner again (or release "
     "Shift) to close it - wheel over it scales the shape. "
@@ -1471,7 +2083,20 @@ EDITOR_HELP_TEXT = (
     "instead: drag a rectangle over part of a wall to cut "
     "it away, or Shift+click a shape - cutting a smaller "
     "shape out of the middle of a big one leaves a ring. "
-    "Double-click a planet to rename it.")
+    "Double-click a planet to rename it. "
+    "Ctrl+Z undoes the last change, Ctrl+Y redoes it. "
+    "Numbered cores (Description row): when on, cores must "
+    "be collected in order 1, 2, 3 - the number shows on "
+    "each core, and touching one out of order says which "
+    "core comes first. "
+    "Pulse tool: click a planet to make its gravity blink "
+    "on and off (2 seconds on, 2 off by default) - wheel "
+    "over a pulsing planet = on-time, Shift+wheel = cycle "
+    "length. "
+    "Orbit spd and Path spd boxes set the speed of the "
+    "selected planet or the pad/dock - the wheel does the "
+    "same thing, hovered over the thing with the Orbit or "
+    "Path tool active.")
 
 
 class OrbitalGame:
@@ -1496,7 +2121,11 @@ class OrbitalGame:
         tkfont.nametofont("TkDefaultFont").configure(size=self.FS(10))
         self.mode = "play"           # play | editor
         self.editor = None
+        self._ed_undo = []           # editor snapshots for Ctrl+Z
+        self._ed_redo = []           # editor snapshots for Ctrl+Y
         self.session_levels = []     # generated missions (not persisted)
+        self._open_dialogs = {}      # key -> open Toplevel, so each
+        # dialog button opens at most one window (see _dialog_window)
         self._playtest_pos = None    # slot in session_levels of the
         # current playtest level (None: no playtest yet this edit)
 
@@ -1590,14 +2219,14 @@ class OrbitalGame:
                  ("Editor", self.enter_editor),
                  ("Share level", self.share_level),
                  ("Paste level", self.paste_level_dialog),
-                 ("Delete level", self.delete_saved_level),
+                 ("Delete level (+100 orbytes)", self.delete_saved_level),
                  ("My levels", self.my_levels_dialog),
                  ("Clear ghost", self.clear_ghost))):
             parent = bar2 if bar2 is not None and i >= 5 else bar
             btn = tk.Button(parent, text=text, command=cmd, bg="#16213c",
                             fg=COLORS["text"], activebackground="#22335c",
                             relief="flat", padx=10, pady=4, takefocus=0)
-            btn.pack(side="left", padx=4, pady=4)
+            btn.pack(side="left", padx=3, pady=4)
             self.bar_btns[text] = btn
         # Generate ghosts: when off, wins record no ghost and no saved
         # ghost is drawn. Saved ghosts are kept, so turning it back on
@@ -1671,6 +2300,32 @@ class OrbitalGame:
                                      activebackground="#22335c",
                                      relief="flat", padx=10, pady=2)
         self.rewards_btn.pack(side="right", padx=8)
+        # Levels grid, stats page and save backup: at 1x text they
+        # ride the options row next to Rewards; at bigger text they
+        # get their own row so nothing clips off the edge.
+        orow2 = None
+        if self.T > 1.0:
+            orow2 = tk.Frame(root, bg="#0b1020")
+            orow2.pack(fill="x")
+        new_btns = (("Levels", self.levels_dialog, "levels_btn"),
+                    ("Stats", self.stats_dialog, "stats_btn"),
+                    ("Backup save", self.backup_save, "backup_btn"))
+        if orow2 is not None:
+            for text, cmd, attr in new_btns:
+                btn = tk.Button(orow2, text=text, command=cmd,
+                                bg="#16213c", fg=COLORS["text"],
+                                takefocus=0, activebackground="#22335c",
+                                relief="flat", padx=10, pady=2)
+                btn.pack(side="left", padx=4, pady=2)
+                setattr(self, attr, btn)
+        else:
+            for text, cmd, attr in reversed(new_btns):
+                btn = tk.Button(orow, text=text, command=cmd,
+                                bg="#16213c", fg=COLORS["text"],
+                                takefocus=0, activebackground="#22335c",
+                                relief="flat", padx=10, pady=2)
+                btn.pack(side="right", padx=4)
+                setattr(self, attr, btn)
         pager = tk.Frame(root, bg="#0b1020")
         pager.pack(fill="x")
         pf = tk.Frame(pager, bg="#0b1020")
@@ -1701,12 +2356,14 @@ class OrbitalGame:
             if self.T > 1.0 else None
         self.ed_tool = tk.StringVar(value="planet")
         self.ed_tool.trace_add("write", self._ed_tool_changed)
-        for text, tool in (("Planet", "planet"), ("Shape", "shape"),
+        for text, tool in (("Sel", "select"), ("Planet", "planet"),
+                           ("Shape", "shape"),
                            ("Start", "start"),
                            ("Dock", "target"), ("Core", "core"),
                            ("Fuel", "fuel"),
                            ("Wormhole", "wormhole"), ("Orbit", "orbit"),
-                           ("Path", "path"), ("Barrier", "barrier"),
+                           ("Path", "path"), ("Pulse", "pulse"),
+                           ("Barrier", "barrier"),
                            ("Del Bar", "delbarrier"),
                            ("Erase", "erase")):
             tk.Radiobutton(self.ed_bar, text=text, value=tool,
@@ -1715,25 +2372,25 @@ class OrbitalGame:
                            selectcolor="#22335c", activebackground="#0b1020",
                            activeforeground=COLORS["text"],
                            font=("Consolas", self.FS(10)),
-                           indicatoron=False, padx=2, pady=3).pack(side="left", padx=1)
+                           indicatoron=False, padx=1, pady=3).pack(side="left", padx=0)
         # second row when the text is big, same row as the tools at 1x
         ed_parent = self.ed_bar2 if self.ed_bar2 is not None \
             else self.ed_bar
         tk.Label(ed_parent, text="Name", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(4, 2))
-        self.ed_name = tk.Entry(ed_parent, width=8, bg="#16213c",
+        self.ed_name = tk.Entry(ed_parent, width=4, bg="#16213c",
                                 fg=COLORS["text"], insertbackground="#dbe7ff",
                                 relief="flat", font=("Consolas", self.FS(10)))
         self.ed_name.pack(side="left")
         tk.Label(ed_parent, text="Par", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(2, 2))
-        self.ed_par = tk.Spinbox(ed_parent, from_=1, to=20, width=3,
+        self.ed_par = tk.Spinbox(ed_parent, from_=1, to=20, width=2,
                                  bg="#16213c", fg=COLORS["text"],
                                  relief="flat", font=("Consolas", self.FS(10)))
         self.ed_par.pack(side="left")
         tk.Label(ed_parent, text="Burns", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(2, 2))
-        self.ed_burns = tk.Spinbox(ed_parent, from_=2, to=20, width=3,
+        self.ed_burns = tk.Spinbox(ed_parent, from_=2, to=20, width=2,
                                    bg="#16213c", fg=COLORS["text"],
                                    relief="flat", font=("Consolas", self.FS(10)))
         self.ed_burns.pack(side="left")
@@ -1745,8 +2402,10 @@ class OrbitalGame:
             btn = tk.Button(ed_parent, text=text, command=cmd,
                             bg="#16213c", fg=COLORS["text"],
                             activebackground="#22335c", relief="flat",
-                            padx=5, pady=3, takefocus=0)
-            btn.pack(side="left", padx=2)
+                            padx=2, pady=3, takefocus=0)
+            btn.pack(side="left", padx=1)
+            if text == "Save":
+                self.ed_save_btn = btn
             if text == "Rename":
                 self.ed_rename_btn = btn
         self.ed_sub_row = tk.Frame(root, bg="#0b1020")
@@ -1759,6 +2418,76 @@ class OrbitalGame:
                                insertbackground="#dbe7ff", relief="flat",
                                font=("Consolas", self.FS(10)))
         self.ed_sub.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        # Orbit / path speeds for the selected planet or the armed
+        # pad/dock: the wheel does the same thing, but these boxes
+        # show the number and let it be typed in.
+        tk.Label(self.ed_sub_row, text="Orbit spd:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_orbit_spd = tk.Spinbox(
+            self.ed_sub_row, from_=-1.5, to=1.5, increment=0.05,
+            width=5, bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)),
+            command=self._ed_orbit_spd_changed)
+        self.ed_orbit_spd.pack(side="left")
+        self.ed_orbit_spd.bind(
+            "<FocusOut>", lambda _e: self._ed_orbit_spd_changed())
+        self.ed_orbit_spd.bind(
+            "<Return>", lambda _e: self._ed_orbit_spd_changed())
+        tk.Label(self.ed_sub_row, text="Path spd:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_path_spd = tk.Spinbox(
+            self.ed_sub_row, from_=5, to=300, increment=5,
+            width=5, bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)),
+            command=self._ed_path_spd_changed)
+        self.ed_path_spd.pack(side="left")
+        self.ed_path_spd.bind(
+            "<FocusOut>", lambda _e: self._ed_path_spd_changed())
+        self.ed_path_spd.bind(
+            "<Return>", lambda _e: self._ed_path_spd_changed())
+        # Pulse period for the selected pulsed object: 1..30 s, in
+        # 0.5 s steps. It edits only the period - "on" and phase
+        # stay as they are. No pulsed object selected: greyed out.
+        tk.Label(self.ed_sub_row, text="Pulse:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_pulse = tk.Spinbox(
+            self.ed_sub_row, from_=1, to=30, increment=0.5,
+            width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)),
+            command=self._ed_pulse_changed)
+        self.ed_pulse.pack(side="left")
+        self.ed_pulse.bind(
+            "<FocusOut>", lambda _e: self._ed_pulse_changed())
+        self.ed_pulse.bind(
+            "<Return>", lambda _e: self._ed_pulse_changed())
+        # Numbered cores: when on, cores must be collected in order
+        self.ed_core_order_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(self.ed_sub_row, text="Numbered cores",
+                       variable=self.ed_core_order_var, bg="#0b1020",
+                       fg=COLORS["text"], takefocus=0,
+                       selectcolor="#16213c", activebackground="#0b1020",
+                       activeforeground=COLORS["text"],
+                       font=("Consolas", self.FS(10)),
+                       command=self._ed_core_order_toggled).pack(
+                           side="left", padx=(6, 0))
+        # Time: the flight clock for this level (10-60 s, 25 by
+        # default) - it lives here, not on the tools row, because
+        # that row is already full at 1x text
+        tk.Label(self.ed_sub_row, text="Time:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_time = tk.Spinbox(
+            self.ed_sub_row, from_=10, to=60, width=3,
+            bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)))
+        self.ed_time.pack(side="left")
         # The editor help lives behind this button now: the old
         # permanent hint label ate a tall strip of the editor window.
         self.ed_help_btn = tk.Button(
@@ -1768,6 +2497,67 @@ class OrbitalGame:
             relief="flat", padx=5, pady=3, takefocus=0,
             font=("Consolas", self.FS(10)))
         self.ed_help_btn.pack(side="right", padx=(0, 4))
+        # Probes row: how many probes spawn, how many must dock, and
+        # whether they fly one at a time or all at once. It lives on
+        # its own row below the Description row, so the window grows
+        # taller instead of wider (the editor still fits 960).
+        self.ed_probe_row = tk.Frame(root, bg="#0b1020")
+        tk.Label(self.ed_probe_row, text="Probes:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(2, 2))
+        self.ed_probes = tk.Spinbox(
+            self.ed_probe_row, from_=1, to=STARTS_MAX, width=3,
+            bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)))
+        self.ed_probes.pack(side="left")
+        tk.Label(self.ed_probe_row, text="Probe par:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_probe_par = tk.Spinbox(
+            self.ed_probe_row, from_=1, to=DOCKS_MAX, width=3,
+            bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)))
+        self.ed_probe_par.pack(side="left")
+        tk.Label(self.ed_probe_row, text="Mode:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_probe_mode = tk.StringVar(value="One at a time")
+        self.ed_probe_menu = tk.OptionMenu(
+            self.ed_probe_row, self.ed_probe_mode,
+            "One at a time", "All at once")
+        self.ed_probe_menu.pack(side="left")
+        self.ed_probe_menu.config(
+            bg="#16213c", fg=COLORS["text"], activebackground="#22335c",
+            relief="flat", takefocus=0,
+            font=("Consolas", self.FS(10)))
+        # The popup menu is a separate widget: without this it
+        # renders in Tk's default small font on a light
+        # background, unreadable against the dark UI. Styled
+        # here at creation (the UI build re-runs on scale
+        # changes) so it survives rebuilds.
+        self.ed_probe_menu["menu"].config(
+            bg="#16213c", fg=COLORS["text"], activebackground="#22335c",
+            activeforeground=COLORS["text"],
+            font=("Consolas", self.FS(10)))
+
+        # Editor undo/redo buttons: the same functions Ctrl+Z /
+        # Ctrl+Y call, so the buttons and the shortcuts can never
+        # drift apart. They live in the Probes row, which has room
+        # at 1x text - the tools row is already 951 of 960 px.
+        for text, cmd in (("Undo (Ctrl+Z)", self.ed_undo),
+                          ("Redo (Ctrl+Y)", self.ed_redo)):
+            btn = tk.Button(self.ed_probe_row, text=text, command=cmd,
+                            bg="#16213c", fg=COLORS["text"],
+                            activebackground="#22335c", relief="flat",
+                            padx=5, pady=3, takefocus=0)
+            btn.pack(side="left", padx=2)
+            if text.startswith("Undo"):
+                self.ed_undo_btn = btn
+            else:
+                self.ed_redo_btn = btn
 
         # result overlay (hidden until a run ends)
         self.overlay = tk.Frame(root, bg="#101a30", bd=2, relief="ridge")
@@ -1810,12 +2600,19 @@ class OrbitalGame:
         self._key("<KeyPress-R>", self.reset)
         self._key("<KeyPress-u>", self.undo)
         self._key("<KeyPress-U>", self.undo)
+        self._key("<Control-z>", self.ed_undo)
+        self._key("<Control-Z>", self.ed_undo)
+        self._key("<Control-y>", self.ed_redo)
+        self._key("<Control-Shift-Z>", self.ed_redo)
+        self._key("<Delete>", self.ed_delete_selection)
+        self._key("<BackSpace>", self.ed_delete_selection)
         self._key("<KeyPress-n>", lambda: self.goto(self.level_i + 1))
         self._key("<KeyPress-N>", lambda: self.goto(self.level_i + 1))
         self._key("<KeyPress-p>", lambda: self.goto(self.level_i - 1))
         self._key("<KeyPress-P>", lambda: self.goto(self.level_i - 1))
         self._key("<KeyPress-h>", self.toggle_pause)
         self._key("<KeyPress-H>", self.toggle_pause)
+        self._key("<Tab>", self.cycle_probe)
         self._key("<Left>", lambda: self.nudge_aim(-2, 0))
         self._key("<Right>", lambda: self.nudge_aim(2, 0))
         self._key("<Up>", lambda: self.nudge_aim(0, 4))
@@ -1842,8 +2639,15 @@ class OrbitalGame:
         the Text setting grows all of it. The two bars that already
         fill the window at 1x (the main button bar and the editor
         bar) split into two rows when the text is bigger than 1x,
-        so the layout still fits."""
-        return max(8, int(round(pts * self.S * self.T)))
+        so the layout still fits. The size is NEGATIVE: Tk reads a
+        negative font size as pixels, not points, so the rendered
+        size no longer depends on Tk's scaling factor. That factor
+        is supposed to be 1.0 (set in __init__) but Tk re-derives
+        it from the display DPI (2.0 at 150% scaling) whenever the
+        window moves or the display wakes, which used to blow all
+        the text up 2x while the pixel-based canvas stayed the
+        same size."""
+        return -max(8, int(round(pts * self.S * self.T)))
 
     def X(self, v):
         return v * self.S
@@ -1872,14 +2676,20 @@ class OrbitalGame:
         stays locked; nothing shifts mid-game). Keeps the open level
         and any editor work in progress."""
         keep = self.level_i
+        sess_keep = list(self.session_levels)
+        pt_keep = self._playtest_pos
         ed_keep = None
-        if self.mode == "editor" and self.editor is not None:
+        if self.editor is not None:
             ed_keep = (self.editor, self.ed_name.get(), self.ed_par.get(),
                        self.ed_burns.get(), self.ed_tool.get(),
-                       self.ed_sub.get())
+                       self.ed_sub.get(), self.ed_time.get(),
+                       self.ed_probes.get(), self.ed_probe_par.get(),
+                       self.ed_probe_mode.get())
         for w in self.root.winfo_children():
             w.destroy()
         self.__init__(self.root)
+        self.session_levels = sess_keep
+        self._playtest_pos = pt_keep
         total = len(self.all_levels())
         self.load_level(min(keep, total - 1))
         if ed_keep is not None:
@@ -1896,6 +2706,13 @@ class OrbitalGame:
             self.ed_tool.set(ed_keep[4])
             self.ed_sub.delete(0, "end")
             self.ed_sub.insert(0, ed_keep[5])
+            self.ed_time.delete(0, "end")
+            self.ed_time.insert(0, ed_keep[6])
+            self.ed_probes.delete(0, "end")
+            self.ed_probes.insert(0, ed_keep[7])
+            self.ed_probe_par.delete(0, "end")
+            self.ed_probe_par.insert(0, ed_keep[8])
+            self.ed_probe_mode.set(ed_keep[9])
         self._fit_window()
 
     def apply_scale(self, scale):
@@ -1928,6 +2745,10 @@ class OrbitalGame:
                  "campaign_len": len(LEVELS), "times": {},
                  "orbytes": 0, "colors": [],
                  "probe_color": COLORS["probe"], "achievements": {},
+                 "trail_colors": [], "trail_color": COLORS["probe"],
+                 "particle_colors": [],
+                 "particle_color": COLORS["probe"],
+                 "stats": {k: 0 for k in STAT_KEYS},
                  "settings": {"sound": True, "preview": True,
                               "ghosts": True, "scale": 1.0,
                               "text_scale": 1.0, "orbit_paths": True,
@@ -2080,15 +2901,39 @@ class OrbitalGame:
                 out["colors"] = [c for c in data.get("colors", [])
                                  if isinstance(c, str)
                                  and c in PROBE_COLOR_HEX]
+                out["trail_colors"] = [
+                    c for c in data.get("trail_colors", [])
+                    if isinstance(c, str) and c in PROBE_COLOR_HEX]
+                out["particle_colors"] = [
+                    c for c in data.get("particle_colors", [])
+                    if isinstance(c, str) and c in PROBE_COLOR_HEX]
                 valid_probe = set(PROBE_COLOR_HEX.values()) \
                     | {COLORS["probe"]}
                 pc = str(data.get("probe_color", COLORS["probe"]))
                 out["probe_color"] = pc if pc in valid_probe \
                     else COLORS["probe"]
+                tc = str(data.get("trail_color", COLORS["probe"]))
+                out["trail_color"] = tc if tc in valid_probe \
+                    else COLORS["probe"]
+                pc2 = str(data.get("particle_color", COLORS["probe"]))
+                out["particle_color"] = pc2 if pc2 in valid_probe \
+                    else COLORS["probe"]
                 out["achievements"] = {
                     k: True
                     for k, v in data.get("achievements", {}).items()
                     if k in ACHIEVEMENT_TITLES and v}
+                # Lifetime stats: keep only known keys with int
+                # values >= 0; anything else (or a missing key) is 0.
+                stats = {}
+                raw_stats = data.get("stats", {})
+                if not isinstance(raw_stats, dict):
+                    raw_stats = {}
+                for k in STAT_KEYS:
+                    try:
+                        stats[k] = max(0, int(raw_stats.get(k, 0)))
+                    except (TypeError, ValueError):
+                        stats[k] = 0
+                out["stats"] = stats
                 st = data.get("settings", {})
                 if not isinstance(st, dict):
                     st = {}
@@ -2188,6 +3033,12 @@ class OrbitalGame:
                                        "burns": self.burns_used,
                                        "stars": stars}
 
+    def _bump_stat(self, key, n=1):
+        """Lifetime stats counter: kept in save["stats"] and written
+        out by the next store_save()."""
+        st = self.save.setdefault("stats", {k: 0 for k in STAT_KEYS})
+        st[key] = int(st.get(key, 0)) + n
+
     def campaign_totals(self):
         stars = sum(int(self.save["stars"].get(str(i), 0))
                     for i in range(len(LEVELS)))
@@ -2213,18 +3064,69 @@ class OrbitalGame:
         self.specs = level_specs(lv)
         self.wormholes = level_wormholes(lv)
         self.barriers = level_barriers(lv)
+        self.barrier_polys = barriers_at(self.barriers, 0.0)
         self.clock = 0.0
         self.planets = planet_snapshot(self.specs, 0.0)
         # The pad and the dock can move (orbit/path): their positions
         # follow the mission clock, and the probe rides the pad while
         # aiming, so the launch point is wherever the pad is now.
-        self.start_spec = normalize_mover(lv["start"])
-        self.target_spec = normalize_mover(lv["target"])
-        self.sx, self.sy = mover_at(self.start_spec, 0.0)
-        self.tx, self.ty = mover_at(self.target_spec, 0.0)
-        self.cores = [(cx, cy, False) for (cx, cy) in lv["cores"]]
-        self.fuel = [(fx, fy, False)
-                     for (fx, fy) in lv.get("fuel", [])]
+        # A level can have several pads and docks: the lists are the
+        # truth, the single specs stay as the first of each (older
+        # code - the preview - reads the single form).
+        self.start_specs = [normalize_mover(s)
+                            for s in level_starts(lv)]
+        self.target_specs = [normalize_mover(t)
+                             for t in level_targets(lv)]
+        self.start_spec = self.start_specs[0]
+        self.target_spec = self.target_specs[0]
+        # Multi-probe: one probe record per spawn pad. When the
+        # level wants fewer probes than pads, a fixed random subset
+        # of the pads gets a probe (seeded by the level index, so a
+        # retry spawns on the same pads). No two probes share a pad.
+        self.probe_par = level_probe_par(lv)
+        self.probe_mode = level_probe_mode(lv)
+        n_probes = level_probes(lv)
+        n_starts = len(self.start_specs)
+        if n_probes >= n_starts:
+            pad_idx = list(range(n_starts))
+        else:
+            pad_idx = random.Random(5000 + idx).sample(range(n_starts),
+                                                       n_probes)
+        self.probes = []
+        for pidx in pad_idx:
+            px, py = mover_at(self.start_specs[pidx], 0.0)
+            self.probes.append({
+                "x": float(px), "y": float(py), "vx": 0.0, "vy": 0.0,
+                "state": "pad", "pad_idx": pidx, "dock_idx": None,
+                "burns": 0, "trail": [], "has_aim": False,
+                "angle_deg": 0.0, "power": 150.0, "ftime": 0.0,
+                "wh_cd": 0.0, "wh_pair": -1})
+        self.active = 0
+        self.docked = 0
+        self.docked_docks = set()
+        self.total_burns = 0
+        # sx/sy is the ACTIVE probe's pad (probe 0 may not be on pad
+        # 0 when the level spawns fewer probes than pads); tx/ty is
+        # the first open dock
+        self.sx, self.sy = mover_at(
+            self.start_specs[self.probes[0]["pad_idx"]], 0.0)
+        self.tx, self.ty = mover_at(self.target_specs[0], 0.0)
+        self.core_specs = [normalize_mover(c) for c in lv["cores"]]
+        self.fuel_specs = [normalize_mover(f)
+                           for f in lv.get("fuel", [])]
+        self.cores = [(mover_at(sp, 0.0)[0], mover_at(sp, 0.0)[1], False)
+                      for sp in self.core_specs]
+        # numbered cores: when the level sets core_order, cores must
+        # be collected in order (next_core is the index due next)
+        self.core_order = bool(lv.get("core_order", False))
+        self.next_core = 0
+        self._order_nag = None   # last wrong core the message named
+        self.fuel = [(mover_at(sp, 0.0)[0], mover_at(sp, 0.0)[1], False)
+                     for sp in self.fuel_specs]
+        # a level may set its own flight clock: 25 s by default, the
+        # editor's Time field (10-60) when it says otherwise
+        self.time_limit = max(10.0, min(60.0, float(
+            lv.get("time_limit", FLIGHT_TIMEOUT))))
         # Fuel canisters raise the burn budget for this run only.
         self.burns_cap = int(lv["max_burns"])
         self.burns_used = 0
@@ -2248,7 +3150,7 @@ class OrbitalGame:
         self.flyby_min = [1e9] * len(self.specs)
         self.flyby_flagged = set()
         self.flybys_done = 0
-        self.undo_stack = []
+        self.undo_stack = [[] for _ in self.probes]
         self.particles = []
         self._sync_sliders()
         rng = random.Random(1000 + idx)
@@ -2266,6 +3168,101 @@ class OrbitalGame:
         self.draw_static()
         self._create_dyn_items()
         self.sync_ui()
+
+    # ---------------- multi-probe view ----------------
+    # The single-probe attributes (self.x, self.state, ...) are a
+    # view onto the ACTIVE probe record in self.probes, so the
+    # existing input / physics / drawing code keeps working
+    # unchanged. Switching probes swaps the view; the record
+    # states are "pad" / "fly" / "docked" / "lost" while the view
+    # state is "aim" / "fly" / "won" / "ended".
+    def _read_view(self):
+        """Write the view back into the active probe record."""
+        if not getattr(self, "probes", None):
+            return
+        pr = self.probes[self.active]
+        pr["x"], pr["y"] = self.x, self.y
+        pr["vx"], pr["vy"] = self.vx, self.vy
+        pr["trail"] = list(self.trail)
+        pr["has_aim"] = self.has_aim
+        pr["angle_deg"], pr["power"] = self.angle_deg, self.power
+        pr["ftime"] = self.flight_time
+        pr["wh_cd"], pr["wh_pair"] = self.wh_cd, self.wh_pair
+        # only a probe still in play takes its state from the view:
+        # a docked / lost probe keeps that state even when the view
+        # is read back while switching to the next probe
+        if pr["state"] in ("pad", "fly"):
+            if self.state == "aim":
+                pr["state"] = "pad"
+            elif self.state == "fly":
+                pr["state"] = "fly"
+
+    def _write_view(self):
+        """Copy the active probe record into the view."""
+        if not getattr(self, "probes", None):
+            return
+        pr = self.probes[self.active]
+        self.x, self.y = pr["x"], pr["y"]
+        self.vx, self.vy = pr["vx"], pr["vy"]
+        self.trail = list(pr["trail"])
+        self.has_aim = pr["has_aim"]
+        self.angle_deg, self.power = pr["angle_deg"], pr["power"]
+        self.flight_time = pr["ftime"]
+        self.wh_cd, self.wh_pair = pr["wh_cd"], pr["wh_pair"]
+        if pr["state"] == "pad":
+            self.state = "aim"
+        elif pr["state"] == "fly":
+            self.state = "fly"
+
+    def _set_active(self, i):
+        """Make probe i the active one (swap the view to it)."""
+        if not getattr(self, "probes", None) or i == self.active:
+            return
+        self._read_view()
+        self.active = i
+        self._write_view()
+        self._sync_sliders()
+        self.sync_ui()
+
+    def cycle_probe(self):
+        """Tab: cycle the active probe among the ones that can still
+        be flown (on a pad or already flying). Docked and lost
+        probes are skipped. A single-probe level has nothing to
+        cycle to. In one-at-a-time (SEQ) mode the player cannot
+        switch at all - the game alone drives which probe is
+        active, one probe at a time."""
+        if self.mode != "play" or self.paused:
+            return
+        if len(self.probes) <= 1 or self.state in ("won", "ended"):
+            return
+        if self.probe_mode == PROBE_MODE_SEQ:
+            self.message = ("One at a time - finish this probe first.")
+            return
+        cands = [i for i, pr in enumerate(self.probes)
+                 if pr["state"] in ("pad", "fly")]
+        if len(cands) <= 1:
+            return
+        nxt = cands[(cands.index(self.active) + 1) % len(cands)] \
+            if self.active in cands else cands[0]
+        self._set_active(nxt)
+        self.message = (f"Probe {nxt + 1} of {len(self.probes)} - "
+                        f"{'aim it' if self.state == 'aim' else 'flying'}.")
+
+    def _next_probe_to_activate(self):
+        """The next probe the player should control: a probe still
+        sitting on its pad first (so it can be launched), else a
+        probe already flying (sim mode), else None."""
+        for i, pr in enumerate(self.probes):
+            if pr["state"] == "pad":
+                return i
+        for i, pr in enumerate(self.probes):
+            if pr["state"] == "fly":
+                return i
+        return None
+
+    def _all_probes_done(self):
+        return all(pr["state"] in ("docked", "lost")
+                   for pr in self.probes)
 
     def goto(self, idx):
         if self.mode == "editor":
@@ -2289,7 +3286,7 @@ class OrbitalGame:
         and typing a space would launch the ship."""
         def handler(_event):
             w = self.root.focus_get()
-            if isinstance(w, (tk.Entry, tk.Text)):
+            if isinstance(w, (tk.Entry, tk.Text, tk.Spinbox)):
                 return
             fn()
         self.root.bind(seq, handler)
@@ -2298,7 +3295,7 @@ class OrbitalGame:
         """Mouse wheel, ignored while a text field has focus so
         scrolling over the editor's name box can't resize a planet."""
         w = self.root.focus_get()
-        if isinstance(w, (tk.Entry, tk.Text)):
+        if isinstance(w, (tk.Entry, tk.Text, tk.Spinbox)):
             return
         self.on_wheel(event)
 
@@ -2314,8 +3311,16 @@ class OrbitalGame:
     def _on_focus_out(self, _event):
         """Auto-pause a flight when the window loses focus (alt-tab),
         so the 25-second clock doesn't eat the run. Only mid-flight;
-        the Pause on unfocus setting turns it off."""
-        if self.mode != "play" or self.state != "fly" or self.paused:
+        the Pause on unfocus setting turns it off. In sim mode the
+        active probe can be sitting on its pad (state "aim") while
+        another probe is still flying, so the check is whether the
+        view is flying OR any probe record is flying - the old
+        state == "fly" test alone let the run keep going while the
+        player was alt-tabbed."""
+        if self.mode != "play" or self.paused:
+            return
+        if self.state != "fly" and not any(
+                pr.get("state") == "fly" for pr in self.probes):
             return
         if not self.save["settings"].get("pause_on_unfocus", True):
             return
@@ -2356,42 +3361,61 @@ class OrbitalGame:
     # ---------------- undo ----------------
     def push_undo(self):
         """Snapshot the flight just before a burn (or the launch), so U
-        can take it back."""
-        self.undo_stack.append({
+        can take it back. The stack is per probe: undo only ever
+        restores the ACTIVE probe, never another one. The snapshot
+        also keeps the OTHER probes' records, so undoing in sim mode
+        rewinds the whole field (planets and every flying probe) to
+        the same clock instead of rewinding the planets while the
+        other probes stay in the future."""
+        self.undo_stack[self.active].append({
             "state": self.state, "x": self.x, "y": self.y,
             "vx": self.vx, "vy": self.vy, "burns": self.burns_used,
+            "total": self.total_burns,
+            "pburns": self.probes[self.active]["burns"],
             "time": self.flight_time, "clock": self.clock,
             "cores": tuple(g for (_x, _y, g) in self.cores),
+            "next_core": self.next_core,
             "fuel": tuple(g for (_x, _y, g) in self.fuel),
             "cap": self.burns_cap,
             "trail": list(self.trail), "flyby": list(self.flyby_min),
             "flagged": set(self.flyby_flagged), "wh_cd": self.wh_cd,
             "wh_pair": self.wh_pair,
             "angle": self.angle_deg, "power": self.power,
-            "has_aim": self.has_aim})
+            "has_aim": self.has_aim,
+            "probes": [{k: (list(v) if isinstance(v, list) else v)
+                        for k, v in pr.items()}
+                       for pr in self.probes]})
 
     def undo(self):
-        if self.mode != "play" or self.paused \
-                or self.state in ("won", "ended"):
-            # no undo after the run is over: popping a snapshot
-            # would bring the flight back to life underneath the
-            # win / crash overlay
+        if self.mode != "play" or self.paused or self.state == "won":
+            # no undo after a win: the stars and records are already
+            # written, and popping a snapshot would bring the flight
+            # back to life underneath the win overlay. After a crash,
+            # a lost probe or a timeout, undo is the way back: it
+            # restores the flight to just before the last burn.
             return
-        if not self.undo_stack:
+        if not self.undo_stack[self.active]:
             self.message = "Nothing to undo."
             return
-        snap = self.undo_stack.pop()
+        snap = self.undo_stack[self.active].pop()
         self.state = snap["state"]
         self.x, self.y = snap["x"], snap["y"]
         self.vx, self.vy = snap["vx"], snap["vy"]
         self.burns_used = snap["burns"]
+        self.total_burns = snap["total"]
+        self.probes[self.active]["burns"] = snap["pburns"]
+        self.probes[self.active]["state"] = \
+            "pad" if snap["state"] == "aim" else "fly"
         self.flight_time = snap["time"]
+        self.probes[self.active]["ftime"] = snap["time"]
         self.clock = snap["clock"]
         self.planets = planet_snapshot(self.specs, self.clock)
         self.sx, self.sy = mover_at(self.start_spec, self.clock)
         self.tx, self.ty = mover_at(self.target_spec, self.clock)
         self.cores = [(cx, cy, got)
                       for (cx, cy, _g), got in zip(self.cores, snap["cores"])]
+        self.next_core = snap["next_core"]
+        self._order_nag = None
         self.fuel = [(fx, fy, got)
                      for (fx, fy, _g), got in zip(self.fuel, snap["fuel"])]
         self.burns_cap = snap["cap"]
@@ -2402,7 +3426,20 @@ class OrbitalGame:
         self.wh_pair = snap["wh_pair"]
         self.angle_deg, self.power = snap["angle"], snap["power"]
         self.has_aim = snap["has_aim"]
+        # the other probes rewind with the clock too (sim mode):
+        # a probe still in play (pad / fly) goes back to its
+        # snapshot; a docked or lost probe keeps its outcome, so
+        # undo can never undock one
+        for j, saved in enumerate(snap.get("probes", [])):
+            if j == self.active or j >= len(self.probes):
+                continue
+            if self.probes[j]["state"] not in ("pad", "fly"):
+                continue
+            self.probes[j].update(
+                {k: (list(v) if isinstance(v, list) else v)
+                 for k, v in saved.items()})
         self.end_reason = None
+        self.end_detail = ""
         self.crash_idx = None
         self.drag = None
         self.burn_aim = None
@@ -2410,8 +3447,9 @@ class OrbitalGame:
         if self.state == "aim":
             self.message = "Launch undone - aim again, SPACE to launch."
         else:
-            self.message = (f"Burn #{self.burns_used + 1} undone. "
-                            "Drag to aim a different burn.")
+            self.message = (f"Burn "
+                            f"#{self.probes[self.active]['burns'] + 1} "
+                            f"undone. Drag to aim a different burn.")
         self._sync_sliders()
         self.sync_ui()
 
@@ -2441,7 +3479,8 @@ class OrbitalGame:
             self.angle_deg = angle
             self.power = power
             self.has_aim = True
-        elif self.state == "fly" and self.burns_used < self.burns_cap:
+        elif self.state == "fly" and \
+                self.probes[self.active]["burns"] < self.burns_cap:
             # The sliders aim correction burns too: angle = direction,
             # power scales the burn strength up to the drag cap. Stored
             # as a burn-aim point so the preview and SPACE work as usual.
@@ -2480,7 +3519,7 @@ class OrbitalGame:
         ed = self.editor
         for i, p in enumerate(ed["planets"]):
             if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
-                ed["sel"] = i
+                ed["sel"] = ("planet", i)
                 ed["drag"] = None
                 self.rename_planet()
                 return
@@ -2492,11 +3531,31 @@ class OrbitalGame:
             return
         if self.paused:
             return
+        # clicking another probe makes it the active one (sim mode):
+        # a flying probe within 14 px, or a pad probe on its pad
+        if len(self.probes) > 1 and self.state in ("aim", "fly"):
+            for i, pr in enumerate(self.probes):
+                if i == self.active or pr["state"] not in ("pad", "fly"):
+                    continue
+                if math.hypot(gx - pr["x"], gy - pr["y"]) <= 14:
+                    if self.probe_mode == PROBE_MODE_SEQ:
+                        # one at a time: a click on another probe
+                        # must not steal the active probe - and it
+                        # must not start a drag-aim from that point
+                        # either, so refuse and stop here
+                        self.message = ("One at a time - finish this "
+                                        "probe first.")
+                        return
+                    self._set_active(i)
+                    self.message = (f"Probe {i + 1} of "
+                                    f"{len(self.probes)} - "
+                                    f"{'aim it' if self.state == 'aim' else 'flying'}.")
+                    return
         if self.state == "aim":
             self.drag = (gx, gy)
             self.aim_from_point(gx, gy)
         elif self.state == "fly":
-            if self.burns_used >= self.burns_cap:
+            if self.probes[self.active]["burns"] >= self.burns_cap:
                 self.message = ("No burns left - this flight is ballistic "
                                 "now. Ride it out or reset.")
                 return
@@ -2566,12 +3625,31 @@ class OrbitalGame:
         if not self.has_aim:
             self.message = "Aim first - drag or use the sliders."
             return
+        pad_spec = self.start_specs[self.probes[self.active]["pad_idx"]]
+        if not pulse_on(pad_spec.get("pulse"), self.clock):
+            # the pad is off: the probe waits on it (no burn spent,
+            # no handoff) until the pulse comes back on
+            self.message = "Pad is off - wait for the pulse."
+            return
         self.push_undo()
         self.vx, self.vy = self.aim_velocity()
         self.state = "fly"
+        self.probes[self.active]["state"] = "fly"
         self.drag = None
-        self.burns_used = 1
+        # the launch is burn #1 for this probe; the star rating
+        # uses the TOTAL burns across all probes in the attempt
+        self.probes[self.active]["burns"] = 1
+        self.total_burns += 1
+        self.burns_used = self.total_burns
         self.flight_time = 0.0
+        self.probes[self.active]["ftime"] = 0.0
+        self.probes[self.active]["wh_cd"] = 0.0
+        self.probes[self.active]["wh_pair"] = -1
+        self.wh_cd = 0.0
+        self.wh_pair = -1
+        self._bump_stat("flights")
+        self._bump_stat("burns")
+        self.store_save()
         self.message = ("Launched - burn #1 spent. Drag to aim a "
                         "correction burn; SPACE to fire it.")
         self.beeper.launch()
@@ -2585,7 +3663,10 @@ class OrbitalGame:
         return dx * BURN_SCALE, dy * BURN_SCALE
 
     def fire_burn(self, mx, my):
-        if self.burns_used >= self.burns_cap:
+        # the burn budget is per probe: each probe gets burns_cap
+        # burns of its own, so a second probe is not punished for
+        # what the first one spent
+        if self.probes[self.active]["burns"] >= self.burns_cap:
             self.message = "No burns left!"
             return
         dvx, dvy = self.burn_dv(mx, my)
@@ -2595,9 +3676,14 @@ class OrbitalGame:
         self.push_undo()
         self.vx += dvx
         self.vy += dvy
-        self.burns_used += 1
-        left = self.burns_cap - self.burns_used
-        self.message = f"Burn #{self.burns_used} fired. {left} left."
+        self.probes[self.active]["burns"] += 1
+        self.total_burns += 1
+        self.burns_used = self.total_burns
+        self._bump_stat("burns")
+        self.store_save()
+        left = self.burns_cap - self.probes[self.active]["burns"]
+        self.message = (f"Burn #{self.probes[self.active]['burns']} "
+                        f"fired. {left} left.")
         self.beeper.burn()
         self.sync_ui()
 
@@ -2632,6 +3718,18 @@ class OrbitalGame:
         self.particles = alive
 
     # ---------------- simulation ----------------
+    def _refresh_pickups(self):
+        """Moving cores and fuel ride the mission clock like the
+        planets do. Their canvas items and pickup checks read
+        self.cores / self.fuel, so refresh those positions here and
+        keep only the collected flags."""
+        self.cores = [(mx, my, got) for (mx, my), (_x, _y, got) in
+                      zip((mover_at(sp, self.clock)
+                           for sp in self.core_specs), self.cores)]
+        self.fuel = [(mx, my, got) for (mx, my), (_x, _y, got) in
+                     zip((mover_at(sp, self.clock)
+                          for sp in self.fuel_specs), self.fuel)]
+
     def tick(self):
         # Schedule the next frame FIRST: if anything below ever throws,
         # the game loop still survives instead of freezing mid-flight.
@@ -2647,22 +3745,42 @@ class OrbitalGame:
         if running and not (self.state == "fly" and aiming_burn):
             self.clock += dt_frame
             self.planets = planet_snapshot(self.specs, self.clock)
-            # the pad and the dock ride the same clock as the planets
-            self.sx, self.sy = mover_at(self.start_spec, self.clock)
-            self.tx, self.ty = mover_at(self.target_spec, self.clock)
+            # the pads and docks ride the same clock as the planets:
+            # sx/sy is the ACTIVE probe's pad, tx/ty the first open
+            # dock (the preview aims at it)
+            self.sx, self.sy = mover_at(
+                self.start_specs[self.probes[self.active]["pad_idx"]],
+                self.clock)
+            self.tx, self.ty = mover_at(self._first_open_dock_spec(),
+                                        self.clock)
+            # moving barriers ride it too
+            self.barrier_polys = barriers_at(self.barriers, self.clock)
+            # moving cores and fuel ride it too
+            self._refresh_pickups()
             if self.state == "aim":
                 # the probe sits on the pad: a moving pad carries it
                 self.x, self.y = self.sx, self.sy
+            # probes still on a pad ride it (in sim mode the others
+            # sit on their pads while one flies)
+            for pr in self.probes:
+                if pr["state"] == "pad":
+                    pr["x"], pr["y"] = mover_at(
+                        self.start_specs[pr["pad_idx"]], self.clock)
         if self.state == "fly" and not aiming_burn and not self.paused:
             self.flight_time += dt_frame
+            self.probes[self.active]["ftime"] = self.flight_time
+            # a moving wormhole pair is evaluated on the mission clock
+            wh_now = wormholes_at(self.wormholes, self.clock) \
+                if self.wormholes else ()
             for _ in range(2):
                 self.x, self.y, self.vx, self.vy = step_physics(
                     self.x, self.y, self.vx, self.vy, self.planets, PHYS_DT)
                 self.wh_cd = max(0.0, self.wh_cd - PHYS_DT)
-                if self.wormholes:
+                if wh_now:
                     nx, ny, warped, k = wormhole_step(
-                        self.x, self.y, self.wormholes,
-                        skip=self.wh_pair if self.wh_cd > 0.0 else -1)
+                        self.x, self.y, wh_now,
+                        skip=self.wh_pair if self.wh_cd > 0.0 else -1,
+                        entries=self.wormholes, t=self.clock)
                     if warped:
                         self.x, self.y = nx, ny
                         self.wh_cd = WORMHOLE_COOLDOWN
@@ -2685,8 +3803,23 @@ class OrbitalGame:
                     self.x, self.y, "engine", 2, speed=14.0, life=0.35,
                     base_vx=-self.vx * 0.25, base_vy=-self.vy * 0.25,
                     size=3.0)
-                if self.flight_time > FLIGHT_TIMEOUT:
-                    self.end_run("timeout")
+                if self.flight_time > self.time_limit:
+                    self._on_probe_lost("timeout")
+                self._read_view()
+        # sim mode: the other flying probes keep flying while the
+        # player aims or launches the next one (seq mode has only
+        # one flying probe at a time, so this is a no-op there).
+        # The gate matches the clock gate above: while the player
+        # aims a LAUNCH (state "aim") the clock runs, so the flying
+        # probes run too; while the player aims a BURN (state "fly")
+        # the clock stops, so they freeze with everything else.
+        # The old gate (not aiming_burn) froze the flying probes
+        # during a launch aim while the planets kept moving.
+        if self.probe_mode == PROBE_MODE_SIM and not self.paused \
+                and self.state in ("aim", "fly") \
+                and not (self.state == "fly" and aiming_burn):
+            self._step_sim_probes(dt_frame)
+            self._read_view()
         if not self.paused:
             self.update_particles(dt_frame)
         self.draw_frame()
@@ -2704,6 +3837,227 @@ class OrbitalGame:
                             for _ in range(6)]
             self._twinkle_dirty = True
 
+    def _first_open_dock_spec(self):
+        """The first dock with no probe in it (the preview aims at
+        it); the first dock when every dock is filled."""
+        for di, spec in enumerate(self.target_specs):
+            if di not in self.docked_docks:
+                return spec
+        return self.target_specs[0]
+
+    def _open_dock_specs(self):
+        """The specs of every dock with no probe in it (the preview
+        checks all of them - a shot that docks in the second dock
+        must still turn green); the first dock when every dock is
+        filled."""
+        open_specs = [spec for di, spec in enumerate(self.target_specs)
+                      if di not in self.docked_docks]
+        return open_specs or [self.target_specs[0]]
+
+    def _step_sim_probes(self, dt_frame):
+        """Step every flying probe that is not the active one (sim
+        mode): physics, wormhole, hit check, pickups, timeout. The
+        view is untouched - these records move on their own."""
+        # a moving wormhole pair is evaluated on the mission clock
+        wh_now = wormholes_at(self.wormholes, self.clock) \
+            if self.wormholes else ()
+        for i, pr in enumerate(self.probes):
+            if i == self.active or pr["state"] != "fly":
+                continue
+            pr["ftime"] += dt_frame
+            for _ in range(2):
+                pr["x"], pr["y"], pr["vx"], pr["vy"] = step_physics(
+                    pr["x"], pr["y"], pr["vx"], pr["vy"], self.planets,
+                    PHYS_DT)
+                pr["wh_cd"] = max(0.0, pr["wh_cd"] - PHYS_DT)
+                if wh_now:
+                    nx, ny, warped, k = wormhole_step(
+                        pr["x"], pr["y"], wh_now,
+                        skip=pr["wh_pair"] if pr["wh_cd"] > 0.0 else -1,
+                        entries=self.wormholes, t=self.clock)
+                    if warped:
+                        pr["x"], pr["y"] = nx, ny
+                        pr["wh_cd"] = WORMHOLE_COOLDOWN
+                        pr["wh_pair"] = k
+                        pr["trail"].append(None)
+                        self.spawn_particles(nx, ny, "warp", 10,
+                                             speed=80.0, life=0.45)
+                        self.beeper.warp()
+                # a close flyby counts whoever flies it
+                for j, p in enumerate(self.planets):
+                    d = planet_surface_dist(pr["x"], pr["y"], p)
+                    if d < self.flyby_min[j]:
+                        self.flyby_min[j] = d
+                    if d <= FLYBY_RANGE and j not in self.flyby_flagged:
+                        self.flyby_flagged.add(j)
+                        self.beeper.flyby()
+                        self.message = "Close flyby! Skimmed a planet."
+                outcome, info = self._probe_hit(pr["x"], pr["y"])
+                if outcome == "crash":
+                    if self._on_probe_lost("crash", info, pr=pr):
+                        return   # the level is over
+                    break
+                if outcome == "dock":
+                    if self._on_probe_docked(info, pr=pr):
+                        return   # the level is over
+                    break
+                if outcome == "lost":
+                    if self._on_probe_lost("lost", pr=pr):
+                        return   # the level is over
+                    break
+                self._collect_pickups(pr["x"], pr["y"])
+            if pr["state"] != "fly":
+                continue
+            pr["trail"].append((pr["x"], pr["y"]))
+            pr["trail"] = pr["trail"][-TRAIL_MAX:]
+            self.spawn_particles(pr["x"], pr["y"], "engine", 2,
+                                 speed=14.0, life=0.35,
+                                 base_vx=-pr["vx"] * 0.25,
+                                 base_vy=-pr["vy"] * 0.25, size=3.0)
+            if pr["ftime"] > self.time_limit:
+                self._on_probe_lost("timeout", pr=pr)
+
+    def _probe_hit(self, x, y):
+        """("crash", label) / ("dock", dock_idx) / ("lost", None) /
+        (None, None) for a probe at (x, y). A dock that already has
+        a probe in it does not count - the probe must dock in a
+        different, empty one."""
+        for p in self.planets:
+            if planet_crashed(x, y, p):
+                return "crash", p[5]
+        if self.barrier_polys:
+            # only the barriers whose pulse is ON at the clock are
+            # solid; an OFF barrier lets the probe pass through
+            active = [poly for poly, e in zip(self.barrier_polys,
+                                              self.barriers)
+                      if pulse_on(e.get("pulse")
+                                  if isinstance(e, dict) else None,
+                                  self.clock)]
+            if active and point_in_barriers(x, y, active):
+                return "crash", "a barrier"
+        for di, spec in enumerate(self.target_specs):
+            if di in self.docked_docks:
+                continue
+            if not pulse_on(spec.get("pulse"), self.clock):
+                continue   # an OFF dock does not dock
+            tx, ty = mover_at(spec, self.clock)
+            if (x - tx) ** 2 + (y - ty) ** 2 < DOCK_RADIUS ** 2:
+                return "dock", di
+        if x < -LOST_MARGIN or x > WIDTH + LOST_MARGIN \
+                or y < -LOST_MARGIN or y > HEIGHT + LOST_MARGIN:
+            return "lost", None
+        return None, None
+
+    def _collect_pickups(self, x, y):
+        """Cores and fuel at (x, y): shared by every probe, so any
+        probe can collect them (cores are collected once)."""
+        for i, (cx, cy, got) in enumerate(self.cores):
+            if not got and pulse_on(self.core_specs[i].get("pulse"),
+                                    self.clock) \
+                    and (x - cx) ** 2 + (y - cy) ** 2 <= CORE_RADIUS ** 2:
+                if self.core_order and i != self.next_core:
+                    # numbered cores come in order: touching a later
+                    # one is not a pickup, just a nudge (once per
+                    # core, so the message doesn't spam every tick)
+                    if self._order_nag != i:
+                        self._order_nag = i
+                        self.message = (f"Collect core {self.next_core + 1} "
+                                        "first.")
+                    continue
+                self.cores[i] = (cx, cy, True)
+                self.next_core += 1
+                self._order_nag = None
+                self._bump_stat("cores")
+                self.store_save()
+                self.spawn_particles(cx, cy, "core", 8, speed=70.0,
+                                     life=0.45)
+                self.beeper.core()
+        for i, (fx, fy, got) in enumerate(self.fuel):
+            if not got and pulse_on(self.fuel_specs[i].get("pulse"),
+                                    self.clock) \
+                    and (x - fx) ** 2 + (y - fy) ** 2 \
+                    <= FUEL_RADIUS ** 2:
+                # a fuel canister buys one more correction burn,
+                # for this run only - the budget resets on retry
+                self.fuel[i] = (fx, fy, True)
+                self.burns_cap += 1
+                self.spawn_particles(fx, fy, "core", 8, speed=70.0,
+                                     life=0.45)
+                self.beeper.core()
+                self.message = "Fuel canister! +1 burn."
+
+    def _on_probe_docked(self, dock_idx, pr=None):
+        """A probe docked in dock dock_idx (the active one by
+        default). Counts the dock, and either wins the level, ends
+        it lost (nothing left to fly), or hands control to the next
+        probe. Returns True when the level is over."""
+        if pr is None:
+            pr = self.probes[self.active]
+        is_active = pr is self.probes[self.active]
+        if is_active:
+            self._read_view()
+        pr["state"] = "docked"
+        pr["dock_idx"] = dock_idx
+        self.docked += 1
+        self.docked_docks.add(dock_idx)
+        if self.docked >= self.probe_par:
+            # the win overlay and the ghost read the view: point it
+            # at the docking probe so its trail becomes the ghost
+            if not is_active:
+                self.active = self.probes.index(pr)
+                self._write_view()
+            self.win()
+            return True
+        if self._all_probes_done():
+            self.end_run("short")
+            return True
+        if is_active:
+            # the active probe docked: hand control to the next one
+            nxt = self._next_probe_to_activate()
+            if nxt is not None:
+                self._set_active(nxt)
+                self.message = (f"Docked {self.docked}/{self.probe_par} - "
+                                f"probe {nxt + 1} is on its pad, aim it.")
+                self.sync_ui()
+        return False
+
+    def _on_probe_lost(self, reason, detail="", pr=None):
+        """A probe crashed, drifted off or timed out (the active one
+        by default). Either ends the run (nothing left to fly and
+        not enough docked) or hands control to the next probe.
+        Returns True when the level is over."""
+        if pr is None:
+            pr = self.probes[self.active]
+        is_active = pr is self.probes[self.active]
+        if is_active:
+            self._read_view()
+        if reason == "crash":
+            # the crash burst and the planet to exclude from the
+            # flyby count, even when the run goes on with the next
+            # probe (the "X" marker only shows on a full run end)
+            for i, p in enumerate(self.planets):
+                if planet_crashed(pr["x"], pr["y"], p):
+                    self.crash_idx = i
+                    break
+            self.spawn_particles(pr["x"], pr["y"], "danger", 14,
+                                 speed=110.0, life=0.6)
+        pr["state"] = "lost"
+        if self._all_probes_done() and self.docked < self.probe_par:
+            # nothing left to fly and not enough docked: the run ends
+            if not is_active:
+                self.active = self.probes.index(pr)
+                self._write_view()
+            self.end_run(reason, detail)
+            return True
+        if is_active:
+            nxt = self._next_probe_to_activate()
+            if nxt is not None:
+                self._set_active(nxt)
+                self.message = (f"Probe lost - probe {nxt + 1} is on "
+                                f"its pad, aim it.")
+                self.sync_ui()
+        return False
+
     def check_events(self):
         for i, p in enumerate(self.planets):
             d = planet_surface_dist(self.x, self.y, p)
@@ -2714,44 +4068,17 @@ class OrbitalGame:
                 self.flyby_flagged.add(i)
                 self.beeper.flyby()
                 self.message = "Close flyby! Skimmed a planet."
-        outcome = check_hit(self.x, self.y, self.planets, (self.tx, self.ty),
-                            self.barriers)
+        outcome, info = self._probe_hit(self.x, self.y)
         if outcome == "crash":
-            label = ""
-            for i, p in enumerate(self.planets):
-                if planet_crashed(self.x, self.y, p):
-                    label = p[5]
-                    self.crash_idx = i
-                    break
-            if not label:
-                label = "a barrier"
-            self.spawn_particles(self.x, self.y, "danger", 14,
-                                 speed=110.0, life=0.6)
-            self.end_run("crash", label)
+            self._on_probe_lost("crash", info)
             return
         if outcome == "dock":
-            self.win()
+            self._on_probe_docked(info)
             return
         if outcome == "lost":
-            self.end_run("lost")
+            self._on_probe_lost("lost")
             return
-        for i, (cx, cy, got) in enumerate(self.cores):
-            if not got and (self.x - cx) ** 2 + (self.y - cy) ** 2 <= CORE_RADIUS ** 2:
-                self.cores[i] = (cx, cy, True)
-                self.spawn_particles(cx, cy, "core", 8, speed=70.0,
-                                     life=0.45)
-                self.beeper.core()
-        for i, (fx, fy, got) in enumerate(self.fuel):
-            if not got and (self.x - fx) ** 2 + (self.y - fy) ** 2 \
-                    <= FUEL_RADIUS ** 2:
-                # a fuel canister buys one more correction burn,
-                # for this run only - the budget resets on retry
-                self.fuel[i] = (fx, fy, True)
-                self.burns_cap += 1
-                self.spawn_particles(fx, fy, "core", 8, speed=70.0,
-                                     life=0.45)
-                self.beeper.core()
-                self.message = "Fuel canister! +1 burn."
+        self._collect_pickups(self.x, self.y)
 
     def count_flybys(self):
         n = sum(1 for m in self.flyby_min if m <= FLYBY_RANGE)
@@ -2771,7 +4098,12 @@ class OrbitalGame:
         self.state = "won"
         stars = self.stars_for(self.burns_used)
         self.flybys_done = self.count_flybys()
-        self.spawn_particles(self.tx, self.ty, "gold", 16, speed=100.0,
+        # the gold burst goes off at the dock this probe landed in
+        dock_idx = self.probes[self.active]["dock_idx"]
+        if dock_idx is None:
+            dock_idx = 0
+        dx, dy = mover_at(self.target_specs[dock_idx], self.clock)
+        self.spawn_particles(dx, dy, "gold", 16, speed=100.0,
                              life=0.6)
         # Session levels (Random / playtest) vanish when the game
         # closes, so their results must not be saved: records are
@@ -2793,13 +4125,16 @@ class OrbitalGame:
         new_time_best = self.record_time() if persistent else False
         if persistent:
             self.record_ghost(stars)
-        # Orbytes: campaign missions pay 10 per win, replays included -
+        # Orbytes: campaign missions pay by stars and mission block -
         # customs and Random/session levels pay nothing.
         orbytes_earned = 0
         if self.is_campaign():
+            orbytes_earned = orbytes_for_win(self.level_i, stars)
             self.save["orbytes"] = int(self.save.get("orbytes", 0)) \
-                + ORBYTES_PER_WIN
-            orbytes_earned = ORBYTES_PER_WIN
+                + orbytes_earned
+        self._bump_stat("wins")
+        if orbytes_earned:
+            self._bump_stat("orbytes_earned", orbytes_earned)
         new_achievements = self.check_achievements() \
             if self.is_campaign() else []
         self.store_save()
@@ -2810,6 +4145,11 @@ class OrbitalGame:
                 f"{'' if self.burns_used == 1 else 's'} "
                 f"(par {self.lv['par']}) in {self.flight_time:.1f}s · "
                 f"Cores {got}/{len(self.cores)} · Flybys {self.flybys_done}")
+        if len(self.probes) > 1:
+            mode_txt = "All at once" if self.probe_mode == PROBE_MODE_SIM \
+                else "One at a time"
+            text += (f" · Probes {len(self.probes)} · "
+                     f"Docked {self.docked}/{self.probe_par} · {mode_txt}")
         if got == len(self.cores) and self.cores:
             text += " - every core collected."
         elif new_core_best and got:
@@ -2860,7 +4200,7 @@ class OrbitalGame:
         if self.flybys_done >= 3:
             grant("triple_flyby")
         stars = self.save["stars"]
-        for ch in range(5):
+        for ch in range(6):
             lo, hi = ch * 10, ch * 10 + 10
             if all(int(stars.get(str(i), 0)) == 3
                    for i in range(lo, hi)):
@@ -2878,16 +4218,21 @@ class OrbitalGame:
             return col
         return COLORS["probe"]
 
-    def _engine_shades(self):
-        """Particle shades for the probe's engine exhaust, in the
-        probe's current color (rebuilt only when it changes)."""
-        col = self.probe_color()
-        if getattr(self, "_engine_col", None) != col:
-            self._engine_col = col
-            self._engine_shades_cache = [
-                _blend(col, COLORS["bg"], f)
-                for f in (0.0, 0.35, 0.65, 0.88)]
-        return self._engine_shades_cache
+    def trail_color(self):
+        """The flight trail's current color: the bought color from
+        the shop, or the default gold."""
+        col = self.save.get("trail_color", COLORS["probe"])
+        if col in PROBE_COLOR_HEX.values() or col == COLORS["probe"]:
+            return col
+        return COLORS["probe"]
+
+    def particle_color(self):
+        """The burst particles' current color: the bought color
+        from the shop, or the default gold."""
+        col = self.save.get("particle_color", COLORS["probe"])
+        if col in PROBE_COLOR_HEX.values() or col == COLORS["probe"]:
+            return col
+        return COLORS["probe"]
 
     def _apply_probe_color(self):
         """Repaint the probe and the aim line after a shop change."""
@@ -2897,7 +4242,37 @@ class OrbitalGame:
             self.canvas.itemconfig(self.it_aim, fill=col)
         except Exception:
             pass
-        self._engine_col = None
+
+    def _particle_shades(self, family):
+        """Shades for a burst-particle family. Danger stays red, and
+        every other burst - engine exhaust included - wears the
+        chosen particle color (rebuilt only when it changes). The
+        probe color tints the probe body and the aim line, never
+        the particles."""
+        if family == "danger":
+            return PARTICLE_SHADES["danger"]
+        col = self.particle_color()
+        if getattr(self, "_particle_col", None) != col:
+            self._particle_col = col
+            self._particle_shades_cache = [
+                _blend(col, COLORS["bg"], f)
+                for f in (0.0, 0.35, 0.65, 0.88)]
+        return self._particle_shades_cache
+
+    def _apply_trail_color(self):
+        """Repaint the live flight trail after a shop change."""
+        try:
+            self.canvas.itemconfig(self.it_trail,
+                                   fill=self.trail_color())
+            for item in getattr(self, "it_other_trails", []):
+                self.canvas.itemconfig(item, fill=self.trail_color())
+        except Exception:
+            pass
+
+    def _apply_particle_color(self):
+        """Drop the cached particle shades so the next burst uses
+        the newly chosen color (bursts are spawned per event)."""
+        self._particle_col = None
 
     def _auto_advance(self, level):
         """Jump to the next mission after a win, if the player is
@@ -2913,15 +4288,23 @@ class OrbitalGame:
         self.state = "ended"
         self.end_reason = reason
         self.end_detail = detail
+        key = {"crash": "crashes", "lost": "lost",
+               "timeout": "timeouts", "short": "lost"}.get(reason)
+        if key:
+            self._bump_stat(key)
+        self.store_save()
         self.flybys_done = self.count_flybys()
         self.beeper.lose()
         titles = {"crash": f"Crashed into {detail}" if detail else "Crashed",
                   "lost": "Lost in deep space",
-                  "timeout": "Out of time"}
+                  "timeout": "Out of time",
+                  "short": "Not enough probes docked"}
         hints = {"crash": "The surface is not a landing pad. Bend around it. U undoes the last burn.",
                  "lost": "The probe drifted beyond recovery. R to retry, U to undo.",
-                 "timeout": f"Flights end after {FLIGHT_TIMEOUT:.0f} seconds. "
-                            "Find a shorter line."}
+                 "timeout": f"Flights end after {self.time_limit:.0f} seconds. "
+                            "Find a shorter line.",
+                 "short": f"Docked {self.docked}/{self.probe_par} - all "
+                          "probes are done. R to retry, U to undo."}
         text = hints.get(reason, "")
         if self.flybys_done:
             text += f" Flybys this run: {self.flybys_done}."
@@ -2953,12 +4336,29 @@ class OrbitalGame:
         if best_time is not None:
             best_txt += f" · Best time: {float(best_time):.1f}s"
         t_stars, t_max, t_cores, t_cmax = self.campaign_totals()
+        # multi-probe: show the mode and the progress so the player
+        # knows which flight model the level uses (only when there
+        # is more than one probe to fly)
+        probe_txt = ""
+        if len(self.probes) > 1:
+            mode_txt = "All at once" if self.probe_mode == PROBE_MODE_SIM \
+                else "One at a time"
+            probe_txt = (f" · Probes {len(self.probes)} · "
+                         f"Docked {self.docked}/{self.probe_par} · "
+                         f"{mode_txt}")
+        intro_txt = " · Introduction (half orbytes)" \
+            if lv.get("intro") else ""
         self.hud1.config(
             text=f"Mission {self.level_i + 1} of {total}{best_txt} — "
-                 f"{lv['name']}")
+                 f"{lv['name']}{intro_txt}{probe_txt}")
         self.hud2.config(text="  " + self.message)
-        left = self.burns_cap - self.burns_used
-        pips = "●" * self.burns_used + "○" * left
+        # the burn pips are the ACTIVE probe's own budget (each
+        # probe gets burns_cap burns; the star rating uses the
+        # cumulative total instead)
+        active_burns = self.probes[self.active]["burns"] \
+            if getattr(self, "probes", None) else self.burns_used
+        left = self.burns_cap - active_burns
+        pips = "●" * active_burns + "○" * left
         got = sum(1 for (_x, _y, g) in self.cores if g)
         fgot = sum(1 for (_x, _y, g) in self.fuel if g)
         speed = math.hypot(self.vx, self.vy) if self.state == "fly" else 0.0
@@ -2975,7 +4375,8 @@ class OrbitalGame:
             f"·   Campaign ★{t_stars}/{t_max} · Cores {t_cores}/{t_cmax}   "
             f"·   Orbytes {int(self.save.get('orbytes', 0))}"))
         self.pager_label.config(
-            text=f"Level {self.level_i + 1} — {lv['name']}")
+            text=f"Level {self.level_i + 1} — {lv['name']}"
+                 f"{' · Introduction' if lv.get('intro') else ''}")
         self.pager_prev.config(
             state="normal" if self.level_i > 0 else "disabled")
         nxt = self.level_i + 1
@@ -2984,7 +4385,7 @@ class OrbitalGame:
         self.pager_next.config(state="normal" if can_next else "disabled")
         is_saved_custom = len(LEVELS) <= self.level_i < \
             len(LEVELS) + len(self.save["custom"])
-        self.bar_btns["Delete level"].config(
+        self.bar_btns["Delete level (+100 orbytes)"].config(
             state="normal" if is_saved_custom else "disabled")
         # the editor is only for your own levels: on a campaign
         # mission the button stays greyed out, so opening the
@@ -3015,13 +4416,21 @@ class OrbitalGame:
         self.ghost_items = []
         X = self.X
         # The pad and the dock are drawn as dynamic items (they can
-        # move on orbits and paths now) - only barriers stay static.
-        # Barriers are solid walls: a flat fill (no outline - an erased
-        # barrier is several overlapping pieces, and outlines would
-        # draw seams across its interior).
-        for pts in self.barriers:
-            c.create_polygon(*[X(v) for q in pts for v in q],
-                             fill=BARRIER_FILL, outline="", tags="static")
+        # move on orbits and paths now) - only static barriers stay
+        # here. Moving walls are dynamic items too, repositioned
+        # every frame. Barriers are solid walls: a flat fill (no
+        # outline - an erased barrier is several overlapping pieces,
+        # and outlines would draw seams across its interior).
+        self.it_static_barriers = []
+        self._static_barrier_entries = []
+        for entry in self.barriers:
+            if _barrier_moves(entry):
+                continue
+            poly = _barrier_poly(entry)
+            self.it_static_barriers.append(c.create_polygon(
+                *[X(v) for q in poly for v in q],
+                fill=BARRIER_FILL, outline="", tags="static"))
+            self._static_barrier_entries.append(entry)
 
     def _create_dyn_items(self):
         """Create the moving canvas items ONCE per level. Flicker fix:
@@ -3111,20 +4520,60 @@ class OrbitalGame:
                         *[X(v) for q in route for v in q],
                         fill="#3a5a8c", width=1, dash=(4, 4),
                         state=routes_state))
-        # the pad and the dock (dynamic: they can move)
-        self.it_pad = {
-            "ring": c.create_oval(0, 0, 0, 0, outline=COLORS["dim"],
-                                  width=2),
-            "label": c.create_text(0, 0, text="PAD", fill=COLORS["dim"],
-                                   font=("Consolas", self.FS(9)))}
-        self.it_dock = {
-            "ring": c.create_oval(0, 0, 0, 0, outline=COLORS["station"],
-                                  width=3),
-            "dot": c.create_oval(0, 0, 0, 0, fill=COLORS["station"],
-                                 outline=""),
-            "label": c.create_text(0, 0, text="DOCK",
-                                   fill=COLORS["station"],
-                                   font=("Consolas", self.FS(9)))}
+        # moving barriers: one polygon item each, repositioned every
+        # frame, plus their orbit circles / patrol routes
+        self.it_barriers = []
+        for entry in self.barriers:
+            if not _barrier_moves(entry):
+                continue
+            poly = barrier_poly_at(entry, 0.0)
+            self.it_barriers.append(c.create_polygon(
+                *[X(v) for q in poly for v in q],
+                fill=BARRIER_FILL, outline=""))
+            if entry.get("orbit"):
+                orb = entry["orbit"]
+                self.it_routes.append(c.create_oval(
+                    X(orb["cx"] - orb["radius"]),
+                    X(orb["cy"] - orb["radius"]),
+                    X(orb["cx"] + orb["radius"]),
+                    X(orb["cy"] + orb["radius"]),
+                    outline="#3a5a8c", width=1, dash=(4, 4),
+                    state=routes_state))
+            elif entry.get("path"):
+                pts = entry["path"]["pts"]
+                if len(pts) >= 2:
+                    route = pts + [pts[0]] if entry["path"].get("loop") \
+                        else pts
+                    self.it_routes.append(c.create_line(
+                        *[X(v) for q in route for v in q],
+                        fill="#3a5a8c", width=1, dash=(4, 4),
+                        state=routes_state))
+        # the pads and the docks (dynamic: they can move) - one
+        # item set per pad / dock, so a multi-pad level draws them all
+        self.it_pads = []
+        for i, spec in enumerate(self.start_specs):
+            self.it_pads.append({
+                "ring": c.create_oval(0, 0, 0, 0, outline=COLORS["dim"],
+                                      width=2),
+                "label": c.create_text(
+                    0, 0, text="PAD" if len(self.start_specs) == 1
+                    else f"PAD {i + 1}", fill=COLORS["dim"],
+                    font=("Consolas", self.FS(9)))})
+        self.it_docks = []
+        for i, spec in enumerate(self.target_specs):
+            self.it_docks.append({
+                "ring": c.create_oval(0, 0, 0, 0,
+                                      outline=COLORS["station"], width=3),
+                "dot": c.create_oval(0, 0, 0, 0, fill=COLORS["station"],
+                                     outline=""),
+                "label": c.create_text(
+                    0, 0, text="DOCK" if len(self.target_specs) == 1
+                    else f"DOCK {i + 1}", fill=COLORS["station"],
+                    font=("Consolas", self.FS(9)))})
+        # keep the old single names as the first pad / dock (older
+        # code and tests read them)
+        self.it_pad = self.it_pads[0]
+        self.it_dock = self.it_docks[0]
         self.it_planets = []
         for (px, py, r, _mu, color, label, shape) in self.planets:
             if shape:
@@ -3170,7 +4619,7 @@ class OrbitalGame:
             self.it_planets.append({"well": well, "body": body, "hi": hi,
                                     "label": lab})
         self.it_worms = []
-        for (ax, ay, bx, by) in self.wormholes:
+        for (ax, ay, bx, by) in wormholes_at(self.wormholes, 0.0):
             pair = []
             for (wx, wy) in ((ax, ay), (bx, by)):
                 ring = c.create_oval(X(wx - 20), X(wy - 20), X(wx + 20),
@@ -3181,8 +4630,17 @@ class OrbitalGame:
                                     outline="")
                 pair.append((ring, dot))
             self.it_worms.append(pair)
-        self.it_trail = c.create_line(0, 0, 0, 0, fill=COLORS["trail"],
+        self.it_trail = c.create_line(0, 0, 0, 0, fill=self.trail_color(),
                                       width=2, state="hidden")
+        # one trail line per other probe, so a flying probe the
+        # player is not controlling still leaves a visible trail
+        # (before this only the active probe's trail was drawn, and
+        # the rest of the fleet flew as bare dots)
+        self.it_other_trails = []
+        for _ in self.probes:
+            self.it_other_trails.append(c.create_line(
+                0, 0, 0, 0, fill=self.trail_color(), width=2,
+                state="hidden"))
         # the preview is one dashed line per segment, so a wormhole
         # jump stays a gap instead of a streak - a single line could
         # only show the longest segment, which is why the preview
@@ -3202,6 +4660,12 @@ class OrbitalGame:
             self.it_cores.append(c.create_polygon(
                 X(cx), X(cy - 8), X(cx + 6), X(cy), X(cx), X(cy + 8),
                 X(cx - 6), X(cy), fill=COLORS["core"], outline=""))
+        # numbered cores: the order number sits on the diamond
+        self.it_core_nums = []
+        for i, (cx, cy, _got) in enumerate(self.cores):
+            self.it_core_nums.append(c.create_text(
+                X(cx), X(cy), text=str(i + 1), fill="#0b1020",
+                font=("Consolas", self.FS(8), "bold"), state="hidden"))
         # fuel canisters: amber squares (cores are teal diamonds)
         self.it_fuel = []
         for (fx, fy, _got) in self.fuel:
@@ -3218,6 +4682,15 @@ class OrbitalGame:
                                       X(self.x + 6), X(self.y + 6),
                                       fill=self.probe_color(),
                                       outline="#fff3c4")
+        # the other probes (multi-probe levels): small dots so the
+        # player can see where the rest of the fleet is - one per
+        # probe, the active one stays hidden (it is the full-size
+        # probe above)
+        self.it_other_probes = []
+        for _ in self.probes:
+            self.it_other_probes.append(c.create_oval(
+                0, 0, 0, 0, fill=self.probe_color(), outline="#fff3c4",
+                state="hidden"))
         self.it_crash = c.create_text(X(self.x), X(self.y), text="X",
                                       fill=COLORS["danger"],
                                       font=("Consolas", self.FS(20), "bold"),
@@ -3298,17 +4771,44 @@ class OrbitalGame:
         routes_on = self.save["settings"].get("orbit_paths", True)
         for item in self.it_routes:
             c.itemconfig(item, state="normal" if routes_on else "hidden")
-        # the pad and the dock move with the mission clock
-        c.coords(self.it_pad["ring"], X(self.sx - 12), X(self.sy - 12),
-                 X(self.sx + 12), X(self.sy + 12))
-        c.coords(self.it_pad["label"], X(self.sx), X(self.sy + 24))
-        c.coords(self.it_dock["ring"], X(self.tx - DOCK_RADIUS),
-                 X(self.ty - DOCK_RADIUS), X(self.tx + DOCK_RADIUS),
-                 X(self.ty + DOCK_RADIUS))
-        c.coords(self.it_dock["dot"], X(self.tx - 5), X(self.ty - 5),
-                 X(self.tx + 5), X(self.ty + 5))
-        c.coords(self.it_dock["label"], X(self.tx),
-                 X(self.ty + DOCK_RADIUS + 14))
+        # the pads and the docks move with the mission clock
+        for i, spec in enumerate(self.start_specs):
+            px, py = mover_at(spec, self.clock)
+            c.coords(self.it_pads[i]["ring"], X(px - 12), X(py - 12),
+                     X(px + 12), X(py + 12))
+            pad_on = pulse_on(spec.get("pulse"), self.clock)
+            c.itemconfig(self.it_pads[i]["ring"],
+                         outline=COLORS["dim"] if pad_on
+                         else _blend(COLORS["dim"], "#0b1020", 0.65))
+            c.itemconfig(self.it_pads[i]["label"],
+                         fill=COLORS["dim"] if pad_on
+                         else _blend(COLORS["dim"], "#0b1020", 0.65))
+            c.coords(self.it_pads[i]["label"], X(px), X(py + 24))
+        for i, spec in enumerate(self.target_specs):
+            px, py = mover_at(spec, self.clock)
+            # a filled dock reads as taken (dimmed ring, no dot)
+            filled = i in self.docked_docks
+            c.coords(self.it_docks[i]["ring"],
+                     X(px - DOCK_RADIUS), X(py - DOCK_RADIUS),
+                     X(px + DOCK_RADIUS), X(py + DOCK_RADIUS))
+            dock_on = pulse_on(spec.get("pulse"), self.clock)
+            c.itemconfig(self.it_docks[i]["ring"],
+                         outline=COLORS["dim"] if filled
+                         else _blend(COLORS["station"], "#0b1020", 0.65)
+                         if not dock_on else COLORS["station"])
+            if filled:
+                c.itemconfig(self.it_docks[i]["dot"], state="hidden")
+            else:
+                c.coords(self.it_docks[i]["dot"], X(px - 5), X(py - 5),
+                         X(px + 5), X(py + 5))
+                c.itemconfig(self.it_docks[i]["dot"], state="normal",
+                             fill=_blend(COLORS["station"], "#0b1020", 0.65)
+                             if not dock_on else COLORS["station"])
+            c.itemconfig(self.it_docks[i]["label"],
+                         fill=_blend(COLORS["station"], "#0b1020", 0.65)
+                         if not dock_on else COLORS["station"])
+            c.coords(self.it_docks[i]["label"], X(px),
+                     X(py + DOCK_RADIUS + 14))
         # ghost of the best run on this mission, one line per segment
         # so wormhole jumps stay gaps instead of streaks
         ghost = self.save["ghost"].get(str(self.level_i))
@@ -3319,8 +4819,8 @@ class OrbitalGame:
             self._draw_ghost([])
         # planets (they move on the orbiting levels)
         labels_on = self.save["settings"].get("labels", True)
-        for items, (px, py, r, _mu, _col, _lab, shape) in zip(self.it_planets,
-                                                              self.planets):
+        for items, (px, py, r, mu, col, _lab, shape) in zip(self.it_planets,
+                                                            self.planets):
             if shape:
                 well_pts = _scaled_poly(shape, px, py, 1.7)
                 c.coords(items["well"],
@@ -3337,26 +4837,103 @@ class OrbitalGame:
             c.coords(items["label"], X(px), X(py + r + 14))
             c.itemconfig(items["label"],
                          state="normal" if labels_on else "hidden")
-        # wormhole mouths pulse gently
+            # a pulsing planet goes dim while its gravity is off,
+            # so the blink reads at a glance (mu is exactly 0.0
+            # only when a pulse is in its off phase)
+            if mu == 0.0:
+                c.itemconfig(items["body"],
+                             fill=_blend(col, "#0b1020", 0.65),
+                             outline="#3a4560")
+                c.itemconfig(items["well"], outline="#0e1830")
+                c.itemconfig(items["hi"], state="hidden")
+            else:
+                c.itemconfig(items["body"], fill=col,
+                             outline="#ffd9a8" if mu < 0 else "#cdd8ff")
+                c.itemconfig(items["well"],
+                             outline="#ff9a3c" if mu < 0 else "#16294d")
+                c.itemconfig(items["hi"], state="normal")
+        # moving barriers ride their orbit/path on the mission clock
+        moving_entries = [e for e in self.barriers
+                          if _barrier_moves(e)]
+        moving_polys = [poly for poly, e in zip(self.barrier_polys,
+                                                self.barriers)
+                        if _barrier_moves(e)]
+        for item, poly, e in zip(self.it_barriers, moving_polys,
+                                 moving_entries):
+            c.coords(item, *[X(v) for q in poly for v in q])
+            c.itemconfig(item, fill=BARRIER_FILL
+                         if pulse_on(e.get("pulse"), self.clock)
+                         else _blend(BARRIER_FILL, "#0b1020", 0.65))
+        for item, e in zip(getattr(self, "it_static_barriers", []),
+                           getattr(self, "_static_barrier_entries", [])):
+            c.itemconfig(item, fill=BARRIER_FILL
+                         if pulse_on(e.get("pulse")
+                                     if isinstance(e, dict) else None,
+                                     self.clock)
+                         else _blend(BARRIER_FILL, "#0b1020", 0.65))
+        # wormhole mouths pulse gently - a moving pair rides the
+        # mission clock, so the rings are repositioned every frame
+        # like the cores and fuel, or they sit still where they
+        # were created even though the mouths move
+        wh_now = wormholes_at(self.wormholes, self.clock)
         for k, pair in enumerate(self.it_worms):
-            ends = ((self.wormholes[k][0], self.wormholes[k][1]),
-                    (self.wormholes[k][2], self.wormholes[k][3]))
-            for (ring, dot), (wx, wy) in zip(pair, ends):
+            ends = ((wh_now[k][0], wh_now[k][1]),
+                    (wh_now[k][2], wh_now[k][3]))
+            entry = self.wormholes[k] if k < len(self.wormholes) else ()
+            mouth_pulses = [None, None]
+            if isinstance(entry, dict):
+                for m, key in enumerate(("a", "b")):
+                    mv = entry.get(key)
+                    mouth_pulses[m] = mv.get("pulse") \
+                        if isinstance(mv, dict) else None
+            for m, ((ring, dot), (wx, wy)) in enumerate(zip(pair, ends)):
                 rad = WORMHOLE_RADIUS + 4 + math.sin(self.clock * 3.0
                                                      + k * 1.7) * 2.5
                 c.coords(ring, X(wx - rad), X(wy - rad), X(wx + rad),
                          X(wy + rad))
                 c.coords(dot, X(wx - 4), X(wy - 4), X(wx + 4), X(wy + 4))
-        for item, (_cx, _cy, got) in zip(self.it_cores, self.cores):
+                on = pulse_on(mouth_pulses[m], self.clock)
+                c.itemconfig(ring, outline=COLORS["warp"] if on
+                             else "#3a4560")
+                c.itemconfig(dot, fill=COLORS["warp"] if on
+                             else _blend(COLORS["warp"], "#0b1020", 0.65))
+        for item, num, (_cx, _cy, got), spec in zip(
+                self.it_cores, self.it_core_nums, self.cores,
+                self.core_specs):
             if got:
                 self._hide(item)
+                self._hide(num)
             else:
+                # a moving core rides the clock - reposition its
+                # diamond and number every frame or it sits still
+                # where it was created even though the pickup moves
+                c.coords(item, X(_cx), X(_cy - 8), X(_cx + 6), X(_cy),
+                         X(_cx), X(_cy + 8), X(_cx - 6), X(_cy))
+                c.itemconfig(item, fill=COLORS["core"]
+                             if pulse_on(spec.get("pulse"), self.clock)
+                             else _blend(COLORS["core"], "#0b1020", 0.65))
+                c.coords(num, X(_cx), X(_cy))
                 self._show(item)
-        for (ring, dot), (_fx, _fy, got) in zip(self.it_fuel, self.fuel):
+                if self.core_order:
+                    self._show(num)
+                else:
+                    self._hide(num)
+        for (ring, dot), (_fx, _fy, got), spec in zip(
+                self.it_fuel, self.fuel, self.fuel_specs):
             if got:
                 self._hide(ring)
                 self._hide(dot)
             else:
+                # same for a moving fuel canister
+                c.coords(ring, X(_fx - 8), X(_fy - 8), X(_fx + 8),
+                         X(_fy + 8))
+                c.coords(dot, X(_fx - 3), X(_fy - 3), X(_fx + 3),
+                         X(_fy + 3))
+                fuel_on = pulse_on(spec.get("pulse"), self.clock)
+                c.itemconfig(ring, outline="#ff9a3c" if fuel_on
+                             else _blend("#ff9a3c", "#0b1020", 0.65))
+                c.itemconfig(dot, fill="#ff9a3c" if fuel_on
+                             else _blend("#ff9a3c", "#0b1020", 0.65))
                 self._show(ring)
                 self._show(dot)
         # Live trail: only the current stretch (after the last wormhole
@@ -3370,6 +4947,20 @@ class OrbitalGame:
             self._show(self.it_trail, PTS([p for pt in sample for p in pt]))
         else:
             self._hide(self.it_trail)
+        # the other flying probes' trails (same sampling as the
+        # active one; a pad probe has no trail to draw)
+        for j, item in enumerate(self.it_other_trails):
+            if j == self.active or self.probes[j]["state"] != "fly":
+                self._hide(item)
+                continue
+            segs = self._segments(self.probes[j]["trail"])
+            smp = segs[-1][::2] if segs else []
+            if smp and smp[-1] != segs[-1][-1]:
+                smp.append(segs[-1][-1])
+            if len(smp) >= 2:
+                self._show(item, PTS([p for pt in smp for p in pt]))
+            else:
+                self._hide(item)
 
         prediction = None     # (flat_points, outcome)
         if self.state == "aim" and self.has_aim:
@@ -3379,15 +4970,18 @@ class OrbitalGame:
                                          self.y + vy * 0.35]))
             if self.preview_var.get():
                 pts, outcome = predict_path(
-                    self.x, self.y, vx, vy, self.specs, self.target_spec,
+                    self.x, self.y, vx, vy, self.specs,
+                    self._first_open_dock_spec(),
                     t0=self.clock, wormholes=self.wormholes,
                     wh_cd=self.wh_cd, wh_pair=self.wh_pair,
-                    barriers=self.barriers)
+                    barriers=self.barriers,
+                    targets=self._open_dock_specs())
                 prediction = (pts, outcome)
         else:
             self._hide(self.it_aim)
 
-        if self.state == "fly" and self.burns_used < self.burns_cap and \
+        if self.state == "fly" and \
+                self.probes[self.active]["burns"] < self.burns_cap and \
                 (self.drag is not None or self.burn_aim is not None):
             mx, my = self.drag if self.drag is not None else self.burn_aim
             dvx, dvy = self.burn_dv(mx, my)
@@ -3396,9 +4990,11 @@ class OrbitalGame:
             if self.preview_var.get():
                 pts, outcome = predict_path(
                     self.x, self.y, self.vx + dvx, self.vy + dvy,
-                    self.specs, self.target_spec, t0=self.clock,
+                    self.specs, self._first_open_dock_spec(),
+                    t0=self.clock,
                     wormholes=self.wormholes, wh_cd=self.wh_cd,
-                    wh_pair=self.wh_pair, barriers=self.barriers)
+                    wh_pair=self.wh_pair, barriers=self.barriers,
+                    targets=self._open_dock_specs())
                 prediction = (pts, outcome)
         else:
             self._hide(self.it_burn)
@@ -3423,11 +5019,7 @@ class OrbitalGame:
             if slot < len(self.particles):
                 p = self.particles[slot]
                 frac = 1.0 - p["life"] / p["max"]
-                if p["family"] == "engine":
-                    # engine exhaust wears the probe's shop color
-                    shades = self._engine_shades()
-                else:
-                    shades = PARTICLE_SHADES[p["family"]]
+                shades = self._particle_shades(p["family"])
                 shade = shades[min(3, int(frac * 4))]
                 rad = max(0.8, p["size"] * (1.0 - frac * 0.6))
                 self._show(item, PTS([p["x"] - rad, p["y"] - rad,
@@ -3443,6 +5035,16 @@ class OrbitalGame:
             self._hide(self.it_crash)
             self._show(self.it_probe, PTS([self.x - 6, self.y - 6,
                                            self.x + 6, self.y + 6]))
+        # the other probes: small dots at their records (hidden when
+        # docked or lost - only pad / flying probes are on the field;
+        # the active probe is the full-size one, not a dot)
+        for j, item in enumerate(self.it_other_probes):
+            pr = self.probes[j]
+            if j != self.active and pr["state"] in ("pad", "fly"):
+                self._show(item, PTS([pr["x"] - 4, pr["y"] - 4,
+                                      pr["x"] + 4, pr["y"] + 4]))
+            else:
+                self._hide(item)
         if self.paused:
             self._show(self.it_paused)
         else:
@@ -3483,23 +5085,32 @@ class OrbitalGame:
                              "loop": sp["path"].get("loop") is True}
             if sp.get("repel"):
                 p["repel"] = True
+            if sp.get("pulse"):
+                p["pulse"] = dict(sp["pulse"])
             if sp.get("shape"):
                 p["shape"] = [list(q) for q in sp["shape"]]
             planets.append(p)
         return {
             "planets": planets,
-            "start": normalize_mover(lv["start"]),
-            "target": normalize_mover(lv["target"]),
-            "cores": [[c[0], c[1]] for c in lv["cores"]],
-            "fuel": [[f[0], f[1]] for f in lv.get("fuel", [])],
-            "wormholes": [list(w) for w in level_wormholes(lv)],
-            "barriers": [[list(q) for q in poly]
-                         for poly in level_barriers(lv)],
+            "starts": [normalize_mover(s) for s in level_starts(lv)],
+            "targets": [normalize_mover(t) for t in level_targets(lv)],
+            "cores": [_pickup_copy(c) for c in lv["cores"]],
+            "fuel": [_pickup_copy(f) for f in lv.get("fuel", [])],
+            "wormholes": [_wormhole_copy(w)
+                         for w in level_wormholes(lv)],
+            "barriers": [_barrier_copy(b) for b in level_barriers(lv)],
+            "core_order": bool(lv.get("core_order", False)),
             "drag": None, "sel": None, "worm_next": None,
+            "_drag_undo_pushed": False,
             "orbit_next": None, "path_next": None,
             "orbit_mover": None, "path_mover": None,
-            "shape_poly": None,
+            "orbit_barrier": None, "path_barrier": None,
+            "orbit_core": None, "path_core": None,
+            "orbit_fuel": None, "path_fuel": None,
+            "orbit_wormhole": None, "path_wormhole": None,
+            "shape_poly": None, "motion_sel": None,
             "custom_idx": None,
+            "_src_idx": None,
             "barrier_poly": None, "barrier_rect": None,
             "barrier_cur": None, "delbarrier_poly": None,
             "delbarrier_rect": None, "delbarrier_cur": None}
@@ -3507,6 +5118,27 @@ class OrbitalGame:
     def enter_editor(self):
         if self.mode == "editor":
             return
+        if self.editor is not None:
+            # The editor survives a playtest so Playtest -> Editor
+            # returns to the same work - but it must not survive a
+            # move to a different level: entering the editor on
+            # another level would show the old level's work and
+            # Save would overwrite the old level. Keep it only when
+            # it was built for this level (or for a blank new level,
+            # _src_idx None), or when the open level is this
+            # editor's own playtest temp.
+            src = self.editor.get("_src_idx")
+            is_playtest = (self._playtest_pos is not None
+                           and self.level_i == len(LEVELS)
+                           + len(self.save["custom"])
+                           + self._playtest_pos)
+            if src is not None and self.level_i != src \
+                    and not is_playtest:
+                if self._playtest_pos is not None \
+                        and self._playtest_pos < len(self.session_levels):
+                    del self.session_levels[self._playtest_pos]
+                self._playtest_pos = None
+                self.editor = None
         if self.editor is None and self.level_i < len(LEVELS):
             # belt and braces for the greyed-out button: a fresh
             # editor on a campaign mission would have to save as a
@@ -3522,7 +5154,11 @@ class OrbitalGame:
         if self.editor is None:
             lv = self.lv
             self.editor = self._fresh_editor(lv)
+            self.editor["_src_idx"] = self.level_i
             self._playtest_pos = None
+            # a fresh edit starts with a fresh undo history
+            self._ed_undo = []
+            self._ed_redo = []
             start = len(LEVELS)
             if start <= self.level_i < start + len(self.save["custom"]):
                 # editing a saved custom: Save updates it in place
@@ -3538,6 +5174,16 @@ class OrbitalGame:
             self.ed_par.insert(0, str(lv["par"]))
             self.ed_burns.delete(0, "end")
             self.ed_burns.insert(0, str(lv["max_burns"]))
+            self.ed_time.delete(0, "end")
+            self.ed_time.insert(0, "%g" % float(
+                lv.get("time_limit", FLIGHT_TIMEOUT)))
+            self.ed_probes.delete(0, "end")
+            self.ed_probes.insert(0, str(level_probes(lv)))
+            self.ed_probe_par.delete(0, "end")
+            self.ed_probe_par.insert(0, str(level_probe_par(lv)))
+            self.ed_probe_mode.set(
+                "All at once" if level_probe_mode(lv) == PROBE_MODE_SIM
+                else "One at a time")
         self.overlay.place_forget()
         # Pack in the bar's proper slot, above the canvas: a plain
         # pack() appends it below the pager, where the fixed-size
@@ -3546,6 +5192,7 @@ class OrbitalGame:
         if self.ed_bar2 is not None:
             self.ed_bar2.pack(fill="x", before=self.canvas)
         self.ed_sub_row.pack(fill="x", before=self.canvas)
+        self.ed_probe_row.pack(fill="x", before=self.canvas)
         self.hud1.config(text="Level Editor")
         self.hud2.config(text="  Build a mission, then Playtest it or "
                               "Save level to keep it.")
@@ -3555,9 +5202,44 @@ class OrbitalGame:
         self.canvas.focus_set()
         self._fit_window()
 
+    def _dialog_window(self, key, parent=None):
+        """Make a dialog window, at most one per key: if a window
+        with this key is already open, raise it instead of making
+        a second one and return None. Callers return early on
+        None. The window unregisters itself when destroyed."""
+        old = self._open_dialogs.get(key)
+        if old is not None:
+            if old.winfo_exists():
+                try:
+                    old.lift()
+                    old.focus_set()
+                except tk.TclError:
+                    pass
+                return None
+            self._open_dialogs.pop(key, None)
+        win = tk.Toplevel(parent if parent is not None else self.root)
+        self._open_dialogs[key] = win
+        # Modal: the dialog stays on top of its parent and takes
+        # all input until it is closed, so the main window cannot
+        # be played on while any dialog is open.
+        win.transient(parent if parent is not None else self.root)
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+
+        def _forget(event, k=key, w=win):
+            if event.widget is w:
+                self._open_dialogs.pop(k, None)
+
+        win.bind("<Destroy>", _forget)
+        return win
+
     def editor_help_dialog(self):
         """Show the editor help in a window (from the Help button)."""
-        win = tk.Toplevel(self.root)
+        win = self._dialog_window("editor_help")
+        if win is None:
+            return
         win.title("Editor help")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
@@ -3583,6 +5265,12 @@ class OrbitalGame:
         if self.mode == "editor":
             return
         self.editor_clear()
+        # A blank level starts with a blank undo history: without
+        # this, Ctrl+Z here undid the previous level's edits into
+        # the new level (enter_editor only resets the stacks when
+        # the editor is None, and editor_clear just made one).
+        self._ed_undo = []
+        self._ed_redo = []
         self.enter_editor()
 
     def exit_editor(self):
@@ -3593,18 +5281,28 @@ class OrbitalGame:
         if self.ed_bar2 is not None:
             self.ed_bar2.pack_forget()
         self.ed_sub_row.pack_forget()
+        self.ed_probe_row.pack_forget()
         self.canvas.focus_set()
         # Exit leaves without saving, so the in-memory edit goes
         # away with it: without this, opening the editor on another
         # level showed the old level's work and Save overwrote the
         # wrong level. (Playtest returns through enter_editor, not
         # here, so in-progress work survives a playtest.)
+        # Leaving the editor drops the playtest temp with it: without
+        # this the temp stays in the pager, the next playtest appends
+        # a second one, and Exit leaves the player standing on the
+        # temp level instead of the level they were editing.
+        if self._playtest_pos is not None \
+                and self._playtest_pos < len(self.session_levels):
+            del self.session_levels[self._playtest_pos]
+        self._playtest_pos = None
         self.editor = None
-        self.load_level(self.level_i)
+        self.load_level(min(self.level_i, len(self.all_levels()) - 1))
         self._fit_window()
 
     def _editor_level(self, name_suffix=""):
         ed = self.editor
+        self._ed_commit_speed_boxes()
         try:
             par = int(self.ed_par.get())
         except Exception:
@@ -3615,32 +5313,61 @@ class OrbitalGame:
             burns = 4
         par = max(1, min(20, par))
         burns = max(par, min(20, burns))
-        name = (self.ed_name.get().strip() or "Custom mission") + name_suffix
+        try:
+            time_limit = float(self.ed_time.get())
+        except Exception:
+            time_limit = FLIGHT_TIMEOUT
+        time_limit = max(10.0, min(60.0, time_limit))
+        try:
+            probes = int(self.ed_probes.get())
+        except Exception:
+            probes = 1
+        try:
+            probe_par = int(self.ed_probe_par.get())
+        except Exception:
+            probe_par = 1
+        probes = max(1, min(len(ed["starts"]), probes))
+        probe_par = max(1, min(len(ed["targets"]), probes, probe_par))
+        probe_mode = PROBE_MODE_SIM if self.ed_probe_mode.get() \
+            == "All at once" else PROBE_MODE_SEQ
+        if probes <= 1:
+            probe_mode = PROBE_MODE_SEQ
+        name = (self.ed_name.get().strip() or "Custom mission")[:LEVEL_NAME_MAX] + name_suffix
         sub = self.ed_sub.get().strip()[:120] \
             or "A mission built in the editor."
         planets = []
-        for p in ed["planets"]:
+        for p in ed["planets"][:24]:
             q = dict(p)
+            q["label"] = str(q.get("label", ""))[:18]
             if "orbit" in q:
                 q["orbit"] = dict(q["orbit"])
             if "path" in q:
-                q["path"] = {"pts": [list(pt) for pt in q["path"]["pts"]],
+                q["path"] = {"pts": [list(pt) for pt in q["path"]["pts"][:20]],
                              "speed": q["path"].get("speed", 60.0),
                              "phase": q["path"].get("phase", 0.0),
                              "loop": q["path"].get("loop") is True}
             if "shape" in q:
-                q["shape"] = [list(pt) for pt in q["shape"]]
+                q["shape"] = [list(pt) for pt in q["shape"][:SHAPE_MAX_PTS]]
+            if "pulse" in q:
+                q["pulse"] = dict(q["pulse"])
             planets.append(q)
-        return {"name": name, "sub": sub,
-                "start": _mover_out(ed["start"]),
-                "target": _mover_out(ed["target"]),
-                "par": par, "max_burns": burns,
-                "planets": planets,
-                "cores": [tuple(c) for c in ed["cores"]],
-                "fuel": [tuple(f) for f in ed["fuel"]],
-                "wormholes": [tuple(w) for w in ed["wormholes"]],
-                "barriers": [[[q[0], q[1]] for q in poly]
-                             for poly in ed["barriers"]]}
+        out = {"name": name, "sub": sub,
+               "start": _mover_out(ed["starts"][0]),
+               "target": _mover_out(ed["targets"][0]),
+               "starts": [_mover_out(s) for s in ed["starts"][:STARTS_MAX]],
+               "targets": [_mover_out(t) for t in ed["targets"][:DOCKS_MAX]],
+               "probes": probes, "probe_par": probe_par,
+               "probe_mode": probe_mode,
+               "par": par, "max_burns": burns,
+               "planets": planets,
+               "cores": [_pickup_out(c) for c in ed["cores"][:24]],
+               "core_order": bool(ed.get("core_order", False)),
+               "fuel": [_pickup_out(f) for f in ed["fuel"][:FUEL_MAX]],
+               "wormholes": [_wormhole_copy(w) for w in ed["wormholes"][:8]],
+               "barriers": [_barrier_copy(b) for b in ed["barriers"][:BARRIER_MAX]]}
+        if time_limit != FLIGHT_TIMEOUT:
+            out["time_limit"] = time_limit
+        return out
 
     def editor_playtest(self):
         lv = self._editor_level(" (playtest)")
@@ -3660,13 +5387,48 @@ class OrbitalGame:
         if self.ed_bar2 is not None:
             self.ed_bar2.pack_forget()
         self.ed_sub_row.pack_forget()
+        self.ed_probe_row.pack_forget()
         self.canvas.focus_set()
         self.load_level(idx)
         self._fit_window()
 
+    def _unique_custom_name(self, name, exclude=None):
+        """A name no other saved custom level has, and no default
+        (campaign) mission has either - a custom named like a
+        campaign mission gets (1), (2), ... appended until it is
+        free. Returns None when even the first suffix would push
+        the name past the 60 character cap - the caller must refuse
+        the save instead of truncating. `exclude` is the custom
+        index being renamed or updated in place, whose own name
+        does not count as taken."""
+        name = str(name).strip()[:LEVEL_NAME_MAX]
+        taken = {lv.get("name") for i, lv in enumerate(self.save["custom"])
+                 if i != exclude}
+        taken |= {lv.get("name") for lv in LEVELS}
+        if name not in taken:
+            return name
+        n = 1
+        while True:
+            cand = f"{name} ({n})"
+            if len(cand) > LEVEL_NAME_MAX:
+                return None
+            if cand not in taken:
+                return cand
+            n += 1
+
     def editor_save(self):
         lv = self._editor_level()
         idx = self.editor.get("custom_idx")
+        unique = self._unique_custom_name(
+            lv["name"], exclude=idx if idx is not None else None)
+        if unique is None:
+            # the name is taken and numbering it would pass the cap:
+            # stay in the editor so the name can be shortened
+            self.message = ("That name is taken and adding ' (1)' "
+                            "would pass 60 characters - shorten the "
+                            "name first.")
+            return
+        lv["name"] = unique
         if idx is not None and 0 <= idx < len(self.save["custom"]):
             # editing a saved custom: update it in place, keeping
             # its stars / cores / ghost records at that index
@@ -3675,18 +5437,35 @@ class OrbitalGame:
             saved_idx = len(LEVELS) + idx
             saved_msg = f"Updated '{lv['name']}'."
         else:
+            # creating a new level costs orbytes: refuse if short,
+            # so the balance never goes negative
+            if int(self.save.get("orbytes", 0)) < CREATE_LEVEL_COST:
+                self.message = (
+                    f"Not enough orbytes - creating a level costs "
+                    f"{CREATE_LEVEL_COST} orbytes.")
+                return
+            if not messagebox.askyesno(
+                    "Create level",
+                    f"Create '{lv['name']}' for "
+                    f"{CREATE_LEVEL_COST} orbytes?"):
+                return
+            self.save["orbytes"] = int(self.save.get("orbytes", 0)) \
+                - CREATE_LEVEL_COST
+            self._bump_stat("orbytes_spent", CREATE_LEVEL_COST)
             self.save["custom"].append(lv)
             self._clear_records_at(
                 len(LEVELS) + len(self.save["custom"]) - 1)
             self.store_save()
             saved_idx = len(LEVELS) + len(self.save["custom"]) - 1
-            saved_msg = (f"Saved '{lv['name']}' - it now lives after "
+            saved_msg = (f"Saved '{lv['name']}' - {CREATE_LEVEL_COST} "
+                         "orbytes - it now lives after "
                          "the campaign in the pager.")
         self.mode = "play"
         self.ed_bar.pack_forget()
         if self.ed_bar2 is not None:
             self.ed_bar2.pack_forget()
         self.ed_sub_row.pack_forget()
+        self.ed_probe_row.pack_forget()
         self.canvas.focus_set()
         self.load_level(saved_idx)
         self.message = saved_msg
@@ -3705,6 +5484,9 @@ class OrbitalGame:
         """Turn the open level (or the editor's work-in-progress) into
         a text code, copy it to the clipboard, and show it in a window
         so it can also be copied by hand."""
+        win = self._dialog_window("share")
+        if win is None:
+            return
         lv = self._editor_level() if self.mode == "editor" else self.lv
         code = level_to_code(lv)
         try:
@@ -3713,7 +5495,6 @@ class OrbitalGame:
             self.root.update()
         except Exception:
             pass
-        win = tk.Toplevel(self.root)
         win.title("Share level")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
@@ -3760,11 +5541,30 @@ class OrbitalGame:
 
     def _import_code(self, code_text):
         """Decode a share code and save it as a custom level.
-        Returns (level, None) on success, (None, error) on failure."""
+        Importing costs IMPORT_LEVEL_COST orbytes (same as creating).
+        Returns (level, None) on success, (None, error) on failure,
+        (None, None) when the user declines the confirm dialog."""
         try:
             lv = code_to_level(code_text)
         except ValueError as exc:
             return None, str(exc)
+        unique = self._unique_custom_name(lv["name"])
+        if unique is None:
+            return None, (f"A level named '{lv['name']}' already "
+                          "exists and adding ' (1)' would pass 60 "
+                          "characters - rename one of them first.")
+        lv["name"] = unique
+        if int(self.save.get("orbytes", 0)) < IMPORT_LEVEL_COST:
+            return None, ("Not enough orbytes - importing a level "
+                          f"costs {IMPORT_LEVEL_COST} orbytes.")
+        if not messagebox.askyesno(
+                "Import level",
+                f"Import '{lv['name']}' for {IMPORT_LEVEL_COST} "
+                "orbytes?"):
+            return None, None
+        self.save["orbytes"] = (int(self.save.get("orbytes", 0))
+                                - IMPORT_LEVEL_COST)
+        self._bump_stat("orbytes_spent", IMPORT_LEVEL_COST)
         self.save["custom"].append(lv)
         self._clear_records_at(len(LEVELS) + len(self.save["custom"]) - 1)
         self._record_recent(code_text)
@@ -3796,8 +5596,10 @@ class OrbitalGame:
         """Delete the custom level at global index idx. Records keyed
         by level index shift down so they stay with their level, and
         the open level moves to a sensible neighbour if it was the
-        one deleted or one after it."""
+        one deleted or one after it. Deleting refunds orbytes once
+        the level is gone."""
         start = len(LEVELS)
+        name = self.save["custom"][idx - start]["name"]
         del self.save["custom"][idx - start]
         for field in ("stars", "cores", "flybys", "ghost", "times"):
             shifted = {}
@@ -3808,6 +5610,9 @@ class OrbitalGame:
                 elif ki > idx:
                     shifted[str(ki - 1)] = v
             self.save[field] = shifted
+        self.save["orbytes"] = int(self.save.get("orbytes", 0)) \
+            + DELETE_LEVEL_REFUND
+        self._bump_stat("orbytes_earned", DELETE_LEVEL_REFUND)
         self.store_save()
         if self.mode != "editor" and self.level_i >= idx:
             if self.level_i > idx:
@@ -3816,13 +5621,18 @@ class OrbitalGame:
             else:
                 # the open level was the deleted one: show its neighbour
                 self.load_level(min(idx, len(self.all_levels()) - 1))
+        # set after any load_level, which overwrites the message
+        self.message = (f"Deleted '{name}' - +{DELETE_LEVEL_REFUND} "
+                        "orbytes.")
 
     def paste_level_dialog(self):
         """Ask for a share code and import it as a saved custom level."""
         if self.mode == "editor":
             self.message = "Exit the editor first to paste a level."
             return
-        win = tk.Toplevel(self.root)
+        win = self._dialog_window("paste")
+        if win is None:
+            return
         win.title("Paste level")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
@@ -3849,10 +5659,13 @@ class OrbitalGame:
             if err:
                 status.config(text=err)
                 return
+            if lv is None:
+                return
             win.destroy()
             idx = len(LEVELS) + len(self.save["custom"]) - 1
             self.load_level(idx)
-            self.message = (f"Imported '{lv['name']}' - it now lives "
+            self.message = (f"Imported '{lv['name']}' - "
+                            f"{IMPORT_LEVEL_COST} orbytes - it now lives "
                             "after the campaign in the pager.")
             self.sync_ui()
 
@@ -3892,25 +5705,141 @@ class OrbitalGame:
                   takefocus=0).pack(side="left", padx=4)
         txt.focus_set()
 
+    def levels_dialog(self):
+        """Level select grid: every campaign mission with its stars,
+        locked ones greyed out, the open mission highlighted.
+        Custom levels live only in My levels, never here."""
+        if self.mode == "editor":
+            self.message = "Exit the editor first to pick a level."
+            return
+        win = self._dialog_window("levels")
+        if win is None:
+            return
+        win.title("Levels")
+        win.resizable(False, False)
+        win.configure(bg="#0b1020")
+        total_stars, max_stars, total_cores, max_cores = \
+            self.campaign_totals()
+        tk.Label(win, bg="#0b1020", fg=COLORS["text"],
+                 font=("Consolas", self.FS(11), "bold"),
+                 text="Levels").pack(padx=14, pady=(12, 2))
+        tk.Label(win, bg="#0b1020", fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10)),
+                 text=f"{total_stars}/{max_stars} stars · "
+                      f"{total_cores}/{max_cores} cores").pack(pady=(0, 8))
+        grid = tk.Frame(win, bg="#0b1020")
+        grid.pack(padx=14)
+        cols = 10
+        for i, _lv in enumerate(LEVELS):
+            stars = int(self.save["stars"].get(str(i), 0))
+            locked = i > self.save["unlocked"]
+            cell = tk.Button(grid, width=7, takefocus=0,
+                             text=f"{i + 1}\n{'★' * stars}"
+                                  f"{'☆' * (3 - stars)}",
+                             font=("Consolas", self.FS(10)),
+                             bg="#2a4a7a" if i == self.level_i
+                             else "#16213c",
+                             fg=COLORS["dim"] if locked else COLORS["text"],
+                             activebackground="#22335c", relief="flat",
+                             padx=2, pady=2,
+                             command=lambda idx=i: (win.destroy(),
+                                                    self.goto(idx)))
+            if locked:
+                cell.config(state="disabled")
+            cell.grid(row=i // cols, column=i % cols, padx=2, pady=2)
+
+    def stats_dialog(self):
+        """Lifetime stats page: campaign totals plus the counters
+        tracked in save["stats"]."""
+        win = self._dialog_window("stats")
+        if win is None:
+            return
+        win.title("Stats")
+        win.resizable(False, False)
+        win.configure(bg="#0b1020")
+        tk.Label(win, bg="#0b1020", fg=COLORS["text"],
+                 font=("Consolas", self.FS(11), "bold"),
+                 text="Stats").pack(padx=14, pady=(12, 2))
+        total_stars, max_stars, total_cores, max_cores = \
+            self.campaign_totals()
+        done = sum(1 for i in range(len(LEVELS))
+                   if int(self.save["stars"].get(str(i), 0)) >= 1)
+        st = self.save.get("stats", {})
+        lines = [
+            f"Missions completed: {done}/{len(LEVELS)}",
+            f"Stars: {total_stars}/{max_stars}",
+            f"Cores: {total_cores}/{max_cores}",
+            f"Orbytes: {int(self.save.get('orbytes', 0))}",
+            "",
+            f"Flights: {int(st.get('flights', 0))}",
+            f"Wins: {int(st.get('wins', 0))}",
+            f"Crashes: {int(st.get('crashes', 0))}",
+            f"Lost in space: {int(st.get('lost', 0))}",
+            f"Out of time: {int(st.get('timeouts', 0))}",
+            f"Cores collected: {int(st.get('cores', 0))}",
+            f"Burns fired: {int(st.get('burns', 0))}",
+            f"Orbytes earned: {int(st.get('orbytes_earned', 0))}",
+            f"Orbytes spent: {int(st.get('orbytes_spent', 0))}",
+        ]
+        tk.Label(win, bg="#0b1020", fg=COLORS["text"],
+                 font=("Consolas", self.FS(10)),
+                 text="\n".join(lines), justify="left").pack(
+                     padx=14, pady=(0, 12))
+
+    def backup_save(self):
+        """Copy orbital_save.json into a backups folder next to the
+        exe, timestamped so old backups are never overwritten."""
+        self.store_save()
+        folder = os.path.join(os.path.dirname(
+            os.path.abspath(SAVE_FILE)), "backups")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            dest = os.path.join(folder, f"orbital_save-{stamp}.json")
+            n = 2
+            while os.path.exists(dest):
+                dest = os.path.join(
+                    folder, f"orbital_save-{stamp}-{n}.json")
+                n += 1
+            shutil.copy2(SAVE_FILE, dest)
+            self.message = (f"Backup saved: backups{os.sep}"
+                            f"{os.path.basename(dest)}")
+        except OSError:
+            self.message = ("Backup failed - could not write the "
+                            "backups folder.")
+
     def my_levels_dialog(self):
         """Manage saved custom levels: play, edit, share, rename or
         delete one, or save one to / load one from a file."""
         if self.mode == "editor":
             self.message = "Exit the editor first to manage your levels."
             return
-        win = tk.Toplevel(self.root)
+        win = self._dialog_window("my_levels")
+        if win is None:
+            return
         win.title("My levels")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
         tk.Label(win, bg="#0b1020", fg=COLORS["text"],
                  font=("Consolas", self.FS(11), "bold"),
                  text="My levels").pack(padx=14, pady=(12, 2))
+        search_var = tk.StringVar()
+        search_row = tk.Frame(win, bg="#0b1020")
+        search_row.pack(padx=14, pady=(0, 4))
+        tk.Label(search_row, bg="#0b1020", fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10)),
+                 text="Search:").pack(side="left")
+        search = tk.Entry(search_row, width=48, bg="#16213c",
+                          fg=COLORS["text"], insertbackground="#dbe7ff",
+                          relief="flat", font=("Consolas", self.FS(10)),
+                          textvariable=search_var)
+        search.pack(side="left", padx=(4, 0))
         body = tk.Frame(win, bg="#0b1020")
         body.pack(padx=14)
         lb = tk.Listbox(body, width=56, height=8, bg="#16213c",
                         fg=COLORS["text"], selectbackground="#2a4a7a",
                         relief="flat", font=("Consolas", self.FS(10)),
-                        takefocus=0)
+                        takefocus=0, exportselection=False)
         lb.pack(side="left")
         scroll = tk.Scrollbar(body, command=lb.yview)
         scroll.pack(side="left", fill="y")
@@ -3919,10 +5848,33 @@ class OrbitalGame:
                          font=("Consolas", self.FS(10)),
                          text="No saved levels yet - press New level "
                               "below to build one.")
+        nomatch = tk.Label(win, bg="#0b1020", fg=COLORS["dim"],
+                           font=("Consolas", self.FS(10)),
+                           text="No levels match the search.")
+
+        # shown[row] is the custom index of listbox row `row`: the
+        # search filter hides rows, so the row is never the index.
+        shown = []
+
+        def selected():
+            """Custom index of the selected row, or None."""
+            sel = lb.curselection()
+            if not sel:
+                return None
+            row = sel[0]
+            return shown[row] if row < len(shown) else None
 
         def refresh():
+            q = search_var.get().strip().lower()
+            prev = selected()
+            prev_row = (lb.curselection()[0]
+                        if lb.curselection() else None)
             lb.delete(0, "end")
+            shown.clear()
             for i, lv in enumerate(self.save["custom"]):
+                if q and q not in lv["name"].lower():
+                    continue
+                shown.append(i)
                 gi = len(LEVELS) + i
                 stars = self.save["stars"].get(str(gi), 0)
                 got = int(self.save["cores"].get(str(gi), 0))
@@ -3933,16 +5885,25 @@ class OrbitalGame:
                 if best is not None:
                     line += f"  {float(best):.1f}s"
                 lb.insert("end", line)
-            if self.save["custom"]:
-                empty.pack_forget()
-            else:
+            if not self.save["custom"]:
                 empty.pack(padx=14, pady=4)
+                nomatch.pack_forget()
+            elif not shown:
+                empty.pack_forget()
+                nomatch.pack(padx=14, pady=4)
+            else:
+                empty.pack_forget()
+                nomatch.pack_forget()
+            if prev is not None and prev in shown:
+                lb.selection_set(shown.index(prev))
+            elif shown and prev_row is not None:
+                lb.selection_set(min(prev_row, len(shown) - 1))
 
         refresh()
-
-        def selected():
-            sel = lb.curselection()
-            return sel[0] if sel else None
+        # A variable trace (not a KeyRelease binding): it fires on
+        # every change - typing, paste, or a programmatic set - and
+        # keeps working when the entry never sees key events.
+        search_var.trace_add("write", lambda *_a: refresh())
 
         def go_play():
             i = selected()
@@ -3977,7 +5938,9 @@ class OrbitalGame:
             if i is None:
                 return
             lv = self.save["custom"][i]
-            dlg = tk.Toplevel(win)
+            dlg = self._dialog_window("my_levels_rename", parent=win)
+            if dlg is None:
+                return
             dlg.title("Rename level")
             dlg.resizable(False, False)
             dlg.configure(bg="#0b1020")
@@ -3993,11 +5956,20 @@ class OrbitalGame:
             entry.select_range(0, "end")
             entry.focus_set()
             dlg.grab_set()
+            err = tk.Label(dlg, bg="#0b1020", fg=COLORS["danger"],
+                           font=("Consolas", self.FS(10)))
+            err.pack()
 
             def do_rename(_event=None):
                 name = entry.get().strip()[:60]
                 if name:
-                    lv["name"] = name
+                    unique = self._unique_custom_name(name, exclude=i)
+                    if unique is None:
+                        err.config(
+                            text="That name is taken and adding ' (1)' "
+                                 "would pass 60 characters.")
+                        return
+                    lv["name"] = unique
                     self.store_save()
                     refresh()
                     self.sync_ui()
@@ -4022,7 +5994,9 @@ class OrbitalGame:
             lv = self.save["custom"][i]
             if not messagebox.askyesno(
                     "Delete saved level",
-                    f"Delete '{lv['name']}'?\n\nThis cannot be undone."):
+                    f"Delete '{lv['name']}'?\n\nYou get "
+                    f"{DELETE_LEVEL_REFUND} orbytes back.\n"
+                    "This cannot be undone."):
                 return
             self._delete_custom(len(LEVELS) + i)
             refresh()
@@ -4071,8 +6045,11 @@ class OrbitalGame:
             if err:
                 messagebox.showerror("Load level", err)
                 return
+            if lv is None:
+                return
             refresh()
-            self.message = (f"Imported '{lv['name']}' - it now lives "
+            self.message = (f"Imported '{lv['name']}' - "
+                            f"{IMPORT_LEVEL_COST} orbytes - it now lives "
                             "after the campaign in the pager.")
             self.sync_ui()
 
@@ -4080,7 +6057,8 @@ class OrbitalGame:
         row.pack(pady=(6, 2))
         for text, cmd in (("Play", go_play), ("Edit", go_edit),
                           ("New level", go_new), ("Share", go_share),
-                          ("Rename", go_rename), ("Delete", go_delete)):
+                          ("Rename", go_rename),
+                          ("Delete (+100 orbytes)", go_delete)):
             tk.Button(row, text=text, command=cmd, bg="#16213c",
                       fg=COLORS["text"], activebackground="#22335c",
                       relief="flat", padx=12, pady=4,
@@ -4101,10 +6079,13 @@ class OrbitalGame:
                   takefocus=0).pack(side="left", padx=4)
 
     def rewards_dialog(self):
-        """Orbytes shop (probe colors, 100 orbytes each) and the
-        achievements list. Orbytes come from campaign wins, 10 per
-        win, replays included."""
-        win = tk.Toplevel(self.root)
+        """Orbytes shop (probe colors 100, trail colors 50, particle
+        colors 25 orbytes each) and the achievements list. Orbytes
+        come from campaign wins - more stars and later missions pay
+        more, and replays count."""
+        win = self._dialog_window("rewards")
+        if win is None:
+            return
         win.title("Rewards")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
@@ -4120,8 +6101,9 @@ class OrbitalGame:
                      text=f"Orbytes: {orbytes}").pack(anchor="w")
             tk.Label(body, bg="#0b1020", fg=COLORS["dim"],
                      font=("Consolas", self.FS(10)),
-                     text="Win campaign missions to earn orbytes "
-                          f"({ORBYTES_PER_WIN} per win, replays count)."
+                     text="Win campaign missions to earn orbytes - "
+                          "more stars and later missions pay more, "
+                          "and replays count."
                      ).pack(anchor="w", pady=(0, 8))
             tk.Label(body, bg="#0b1020", fg=COLORS["text"],
                      font=("Consolas", self.FS(11), "bold"),
@@ -4152,6 +6134,7 @@ class OrbitalGame:
                     return
                 self.save["orbytes"] = int(self.save.get("orbytes", 0)) \
                     - COLOR_COST
+                self._bump_stat("orbytes_spent", COLOR_COST)
                 owned = set(self.save.get("colors", []))
                 owned.add(name)
                 self.save["colors"] = sorted(owned)
@@ -4176,6 +6159,64 @@ class OrbitalGame:
                           activebackground="#22335c", relief="flat",
                           padx=6, pady=2, takefocus=0).pack(pady=(2, 0))
             status.pack(anchor="w")
+
+            def shop_section(title, cost, owned_key, color_key, apply_fn):
+                tk.Label(body, bg="#0b1020", fg=COLORS["text"],
+                         font=("Consolas", self.FS(11), "bold"),
+                         text=title).pack(anchor="w", pady=(8, 0))
+                owned = set(self.save.get(owned_key, []))
+                current = self.save.get(color_key, COLORS["probe"])
+                grid = tk.Frame(body, bg="#0b1020")
+                grid.pack(anchor="w", pady=(2, 4))
+                entries = [("Gold", COLORS["probe"], True)] + \
+                    [(name, hexv, name in owned)
+                     for name, hexv in PROBE_COLORS]
+
+                def buy2(name, hexv, is_owned):
+                    if is_owned:
+                        self.save[color_key] = hexv
+                        self.store_save()
+                        apply_fn()
+                        build()
+                        return
+                    if int(self.save.get("orbytes", 0)) < cost:
+                        status.config(
+                            text=f"Not enough orbytes - {name} costs "
+                                 f"{cost}. Win campaign missions.",
+                            fg=COLORS["danger"])
+                        return
+                    self.save["orbytes"] = \
+                        int(self.save.get("orbytes", 0)) - cost
+                    self._bump_stat("orbytes_spent", cost)
+                    owned = set(self.save.get(owned_key, []))
+                    owned.add(name)
+                    self.save[owned_key] = sorted(owned)
+                    self.save[color_key] = hexv
+                    self.store_save()
+                    apply_fn()
+                    build()
+
+                for i, (name, hexv, is_owned) in enumerate(entries):
+                    cell = tk.Frame(grid, bg="#0b1020")
+                    cell.grid(row=i // 4, column=i % 4, padx=6, pady=4)
+                    tk.Label(cell, bg=hexv, width=4, height=2,
+                             relief="flat").pack()
+                    if is_owned:
+                        label = "Selected" if hexv == current else "Select"
+                    else:
+                        label = f"Buy · {cost}"
+                    tk.Button(cell, text=f"{name}\n{label}",
+                              command=lambda n=name, h=hexv, o=is_owned:
+                              buy2(n, h, o),
+                              bg="#16213c", fg=COLORS["text"],
+                              activebackground="#22335c", relief="flat",
+                              padx=6, pady=2, takefocus=0).pack(pady=(2, 0))
+
+            shop_section("Trail colors", TRAIL_COST, "trail_colors",
+                         "trail_color", self._apply_trail_color)
+            shop_section("Particle colors", PARTICLE_COST,
+                         "particle_colors", "particle_color",
+                         self._apply_particle_color)
             tk.Label(body, bg="#0b1020", fg=COLORS["text"],
                      font=("Consolas", self.FS(11), "bold"),
                      text="Achievements").pack(anchor="w", pady=(8, 0))
@@ -4227,14 +6268,20 @@ class OrbitalGame:
         name = self.lv["name"]
         if not messagebox.askyesno(
                 "Delete saved level",
-                f"Delete '{name}'?\n\nThis cannot be undone."):
+                f"Delete '{name}'?\n\nYou get "
+                f"{DELETE_LEVEL_REFUND} orbytes back.\n"
+                "This cannot be undone."):
             return
         gone = self.level_i
         self._delete_custom(gone)
-        self.message = f"Deleted '{name}'."
         self.sync_ui()
 
     def editor_clear(self):
+        # a clear that changes nothing costs no undo step: a
+        # blank canvas cleared again is a no-op, so snapshot
+        # first and push only when the content differs
+        before = self._ed_snapshot() \
+            if self.editor is not None else None
         keep_idx = self.editor.get("custom_idx") \
             if self.editor and self.mode == "editor" else None
         self.editor = self._fresh_editor({
@@ -4242,6 +6289,8 @@ class OrbitalGame:
             "planets": [{"x": 480, "y": 300, "r": 30,
                          "color": PLANET_COLORS[0], "label": "P1"}],
             "cores": [], "wormholes": [], "barriers": []})
+        self.editor["_src_idx"] = (len(LEVELS) + keep_idx) \
+            if keep_idx is not None else None
         # The playtest slot is NOT reset here: clearing only wipes
         # the canvas, so a playtest from before the Clear still
         # belongs to this edit - the next playtest reuses its slot
@@ -4257,6 +6306,8 @@ class OrbitalGame:
             # while New level reaches here from play mode.)
             self.editor["custom_idx"] = keep_idx
             self.ed_dirty = True
+            if before is not None:
+                self._ed_push_if_changed(before)
             return
         # a blank level gets blank fields: leaving the old level's
         # name / par / burns in place made Clear save under the
@@ -4267,7 +6318,16 @@ class OrbitalGame:
         self.ed_par.insert(0, "2")
         self.ed_burns.delete(0, "end")
         self.ed_burns.insert(0, "4")
+        self.ed_time.delete(0, "end")
+        self.ed_time.insert(0, "25")
+        self.ed_probes.delete(0, "end")
+        self.ed_probes.insert(0, "1")
+        self.ed_probe_par.delete(0, "end")
+        self.ed_probe_par.insert(0, "1")
+        self.ed_probe_mode.set("One at a time")
         self.ed_dirty = True
+        if before is not None:
+            self._ed_push_if_changed(before)
 
     def rename_planet(self):
         """Rename the selected planet (editor). The label is what the
@@ -4275,10 +6335,13 @@ class OrbitalGame:
         through save / playtest / share."""
         ed = self.editor
         if ed is None or ed["sel"] is None \
-                or ed["sel"] >= len(ed["planets"]):
+                or ed["sel"][0] != "planet" \
+                or ed["sel"][1] >= len(ed["planets"]):
             return
-        p = ed["planets"][ed["sel"]]
-        win = tk.Toplevel(self.root)
+        p = ed["planets"][ed["sel"][1]]
+        win = self._dialog_window("rename_planet")
+        if win is None:
+            return
         win.title("Rename planet")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
@@ -4296,7 +6359,8 @@ class OrbitalGame:
 
         def do_rename(_event=None):
             name = entry.get().strip()[:18]
-            if name:
+            if name and name != p["label"]:
+                self.ed_push_undo()
                 p["label"] = name
                 self.ed_dirty = True
             win.destroy()
@@ -4324,13 +6388,387 @@ class OrbitalGame:
             p["y"] = round(orb["cy"] + math.sin(orb["phase"])
                            * orb["radius"])
 
+    def _ed_core_order_toggled(self):
+        ed = self.editor
+        if ed is None:
+            return
+        ed["core_order"] = bool(self.ed_core_order_var.get())
+        self.ed_dirty = True
+
+    def _ed_motion_target(self, kind):
+        """The planet / pad / dock / barrier whose orbit or path the
+        speed boxes edit: the thing the editor last selected or
+        armed for motion (motion_sel), when it still has that motion.
+        Returns the dict holding the motion, or None."""
+        ed = self.editor
+        if ed is None:
+            return None
+        ms = ed.get("motion_sel")
+        if ms is None:
+            return None
+        where, idx = ms
+        if where == "planet":
+            if isinstance(idx, int) and idx < len(ed["planets"]):
+                p = ed["planets"][idx]
+                if kind in p:
+                    return p
+        elif where == "mover":
+            # idx is ("start", i) or ("target", i)
+            mkey, mi = idx
+            lst = ed["starts"] if mkey == "start" else ed["targets"]
+            if 0 <= mi < len(lst) and kind in lst[mi]:
+                return lst[mi]
+        elif where == "barrier":
+            if isinstance(idx, int) and idx < len(ed["barriers"]):
+                b = ed["barriers"][idx]
+                if isinstance(b, dict) and kind in b:
+                    return b
+        elif where == "core":
+            if isinstance(idx, int) and idx < len(ed["cores"]):
+                c = ed["cores"][idx]
+                if isinstance(c, dict) and kind in c:
+                    return c
+        elif where == "fuel":
+            if isinstance(idx, int) and idx < len(ed["fuel"]):
+                f = ed["fuel"][idx]
+                if isinstance(f, dict) and kind in f:
+                    return f
+        elif where == "wormhole":
+            # idx is (i, "a") or (i, "b") - the armed mouth
+            if isinstance(idx, tuple) and len(idx) == 2:
+                i, mouth = idx
+                if isinstance(i, int) and i < len(ed["wormholes"]):
+                    w = ed["wormholes"][i]
+                    if isinstance(w, dict):
+                        mv = w.get(mouth)
+                        if isinstance(mv, dict) and kind in mv:
+                            return mv
+        return None
+
+    def _ed_orbit_spd_changed(self):
+        tgt = self._ed_motion_target("orbit")
+        if tgt is None:
+            return
+        try:
+            v = float(self.ed_orbit_spd.get())
+        except Exception:
+            return
+        new = _clamp_orbit_speed(v)
+        if tgt["orbit"]["speed"] != new:
+            self.ed_push_undo()
+            tgt["orbit"]["speed"] = new
+        self.ed_dirty = True
+
+    def _ed_path_spd_changed(self):
+        tgt = self._ed_motion_target("path")
+        if tgt is None:
+            return
+        try:
+            v = float(self.ed_path_spd.get())
+        except Exception:
+            return
+        new = _clamp_path_speed(v)
+        if tgt["path"]["speed"] != new:
+            self.ed_push_undo()
+            tgt["path"]["speed"] = new
+        self.ed_dirty = True
+
+    def _ed_commit_speed_boxes(self):
+        """Write both speed boxes and the pulse box into the editor
+        dict. A typed value only reaches the dict on Enter /
+        focus-out, so Save and Playtest commit first - otherwise a
+        typed speed would be silently dropped."""
+        self._ed_orbit_spd_changed()
+        self._ed_path_spd_changed()
+        self._ed_pulse_changed()
+
+    def _ed_sync_speed_boxes(self):
+        """Show the selected motion's speeds in the boxes (called on
+        every editor redraw). A box with no target is greyed out; a
+        box the user is typing in is left alone."""
+        for kind, box in (("orbit", self.ed_orbit_spd),
+                          ("path", self.ed_path_spd)):
+            tgt = self._ed_motion_target(kind)
+            if tgt is None:
+                box.config(state="disabled")
+                continue
+            box.config(state="normal")
+            if self.root.focus_get() is box:
+                continue   # don't fight the user's typing
+            val = tgt[kind]["speed"]
+            try:
+                cur = float(box.get())
+            except Exception:
+                cur = None
+            if cur is None or abs(cur - val) > 1e-9:
+                box.delete(0, "end")
+                box.insert(0, ("%.2f" % val) if kind == "orbit"
+                           else ("%.1f" % val))
+
+    def _ed_pulse_target(self):
+        """The pulsed object the Pulse box edits: the selected
+        object when it has a pulse, else the motion-selected one
+        (the same fallback the speed boxes use). A wormhole
+        selection carries no mouth, so it takes the motion-selected
+        mouth first, else any pulsed mouth. Returns the dict
+        holding the pulse, or None."""
+        ed = self.editor
+        if ed is None:
+            return None
+        sel = ed.get("sel")
+        if sel is not None:
+            kind, idx = sel
+            if kind == "planet":
+                if isinstance(idx, int) and idx < len(ed["planets"]):
+                    p = ed["planets"][idx]
+                    if "pulse" in p:
+                        return p
+            elif kind in ("start", "target"):
+                lst = ed["starts"] if kind == "start" else ed["targets"]
+                if isinstance(idx, int) and 0 <= idx < len(lst):
+                    if "pulse" in lst[idx]:
+                        return lst[idx]
+            elif kind == "core":
+                if isinstance(idx, int) and idx < len(ed["cores"]):
+                    c = ed["cores"][idx]
+                    if isinstance(c, dict) and "pulse" in c:
+                        return c
+            elif kind == "fuel":
+                if isinstance(idx, int) and idx < len(ed["fuel"]):
+                    f = ed["fuel"][idx]
+                    if isinstance(f, dict) and "pulse" in f:
+                        return f
+            elif kind == "barrier":
+                if isinstance(idx, int) and idx < len(ed["barriers"]):
+                    b = ed["barriers"][idx]
+                    if isinstance(b, dict) and "pulse" in b:
+                        return b
+            elif kind == "wormhole":
+                if isinstance(idx, int) and idx < len(ed["wormholes"]):
+                    w = ed["wormholes"][idx]
+                    if isinstance(w, dict):
+                        ms = ed.get("motion_sel")
+                        if ms is not None and ms[0] == "wormhole" \
+                                and isinstance(ms[1], tuple) \
+                                and len(ms[1]) == 2 \
+                                and ms[1][0] == idx:
+                            mv = w.get(ms[1][1])
+                            if isinstance(mv, dict) and "pulse" in mv:
+                                return mv
+                        for mouth in ("a", "b"):
+                            mv = w.get(mouth)
+                            if isinstance(mv, dict) and "pulse" in mv:
+                                return mv
+        return self._ed_motion_target("pulse")
+
+    def _ed_pulse_changed(self):
+        tgt = self._ed_pulse_target()
+        if tgt is None:
+            return
+        try:
+            v = float(self.ed_pulse.get())
+        except Exception:
+            return
+        new = round(max(1.0, min(30.0, v)), 1)
+        pu = tgt["pulse"]
+        if pu["period"] != new:
+            self.ed_push_undo()
+            pu["period"] = new
+            if pu["on"] > new:
+                pu["on"] = new   # the on-time never exceeds the cycle
+        self.ed_dirty = True
+
+    def _ed_sync_pulse_box(self):
+        """Show the selected pulse's period in the box (called on
+        every editor redraw, like the speed boxes - so it survives
+        UI rebuilds). No pulsed object: greyed out and blank; a
+        box the user is typing in is left alone."""
+        tgt = self._ed_pulse_target()
+        if tgt is None:
+            self.ed_pulse.config(state="normal")
+            if self.root.focus_get() is not self.ed_pulse:
+                self.ed_pulse.delete(0, "end")
+            self.ed_pulse.config(state="disabled")
+            return
+        self.ed_pulse.config(state="normal")
+        if self.root.focus_get() is self.ed_pulse:
+            return   # don't fight the user's typing
+        val = tgt["pulse"]["period"]
+        try:
+            cur = float(self.ed_pulse.get())
+        except Exception:
+            cur = None
+        if cur is None or abs(cur - val) > 1e-9:
+            self.ed_pulse.delete(0, "end")
+            self.ed_pulse.insert(0, "%g" % val)
+
+    # ---------------------------------------------------------------
+    # Editor undo / redo (Ctrl+Z / Ctrl+Y): snapshots of the editor
+    # dict's content keys. A press or wheel turn that changes nothing
+    # pushes nothing, so undo never replays a no-op click; a planet
+    # drag pushes once at drag start, not once per drag event.
+    # ---------------------------------------------------------------
+    _ED_CONTENT_KEYS = ("planets", "starts", "targets", "cores", "fuel",
+                        "wormholes", "barriers", "core_order")
+
+    def _ed_snapshot(self):
+        ed = self.editor
+        return copy.deepcopy({k: ed[k] for k in self._ED_CONTENT_KEYS})
+
+    def _ed_restore(self, snap):
+        ed = self.editor
+        for k, v in snap.items():
+            ed[k] = copy.deepcopy(v)
+        # transient UI state never survives an undo: the selection
+        # may point at a planet the undone change removed
+        ed["sel"] = None
+        ed["motion_sel"] = None
+        ed["drag"] = None
+        for key in ("worm_next", "orbit_next", "path_next",
+                    "_drag_undo_pushed",
+                    "orbit_mover", "path_mover", "orbit_barrier",
+                    "path_barrier", "orbit_core", "path_core",
+                    "orbit_fuel", "path_fuel",
+                    "orbit_wormhole", "path_wormhole", "shape_poly"):
+            ed[key] = None
+        self.ed_dirty = True
+
+    def ed_push_undo(self):
+        """Push the current editor content for one Ctrl+Z step, and
+        clear the redo stack: a new change forks the history."""
+        if self.editor is None:
+            return
+        self._ed_undo.append(self._ed_snapshot())
+        if len(self._ed_undo) > 50:
+            self._ed_undo.pop(0)
+        self._ed_redo.clear()
+
+    def _ed_push_if_changed(self, before):
+        """Push the pre-change snapshot when the editor content
+        actually changed during a press or wheel turn."""
+        if self.editor is None:
+            return
+        if self._ed_snapshot() != before:
+            self._ed_undo.append(before)
+            if len(self._ed_undo) > 50:
+                self._ed_undo.pop(0)
+            self._ed_redo.clear()
+
+    def ed_undo(self):
+        if self.mode != "editor" or self.editor is None:
+            return
+        if not self._ed_undo:
+            self.message = "Nothing to undo."
+            return
+        self._ed_redo.append(self._ed_snapshot())
+        self._ed_restore(self._ed_undo.pop())
+        self.message = "Undone."
+
+    def ed_redo(self):
+        if self.mode != "editor" or self.editor is None:
+            return
+        if not self._ed_redo:
+            self.message = "Nothing to redo."
+            return
+        self._ed_undo.append(self._ed_snapshot())
+        self._ed_restore(self._ed_redo.pop())
+        self.message = "Redone."
+
     def ed_press(self, gx, gy, shift=False):
+        """One editor click: snapshot first, run the tool, and push
+        the snapshot when the content actually changed. The speed
+        and pulse boxes are synced to the (possibly new) target
+        right away: a click can arm an orbit, add a pulse, or
+        change the selection, and a Save before the next redraw
+        would otherwise commit the boxes' stale creation defaults
+        (a fresh pulse reads as 1 s). The sync respects a box the
+        user is typing in."""
+        if self.editor is None:
+            return
+        before = self._ed_snapshot()
+        self._ed_press_inner(gx, gy, shift)
+        self._ed_push_if_changed(before)
+        self._ed_sync_speed_boxes()
+        self._ed_sync_pulse_box()
+
+    def _ed_press_inner(self, gx, gy, shift=False):
         ed = self.editor
         if ed is None:
             return
         tool = self.ed_tool.get()
         gx = max(10.0, min(WIDTH - 10.0, gx))
         gy = max(10.0, min(HEIGHT - 10.0, gy))
+        if tool == "select":
+            # Select: click an object to select it (and drag it),
+            # click empty space to deselect. Pads, docks, cores,
+            # fuel, wormholes and barriers can be selected, not just
+            # planets - and a selected object can be deleted with
+            # the Delete key.
+            for i, p in enumerate(ed["planets"]):
+                if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
+                    ed["sel"] = ("planet", i)
+                    ed["motion_sel"] = ("planet", i)
+                    ed["drag"] = ("planet", i)
+                    self.ed_dirty = True
+                    return
+            for si, st in enumerate(ed["starts"]):
+                sx, sy = mover_xy(st)
+                if math.hypot(gx - sx, gy - sy) <= 16:
+                    ed["sel"] = ("start", si)
+                    ed["motion_sel"] = ("mover", ("start", si))
+                    ed["drag"] = ("start", si)
+                    self.ed_dirty = True
+                    return
+            for ti, tg in enumerate(ed["targets"]):
+                tx, ty = mover_xy(tg)
+                if math.hypot(gx - tx, gy - ty) <= DOCK_RADIUS + 4:
+                    ed["sel"] = ("target", ti)
+                    ed["motion_sel"] = ("mover", ("target", ti))
+                    ed["drag"] = ("target", ti)
+                    self.ed_dirty = True
+                    return
+            for i, cr in enumerate(ed["cores"]):
+                cx, cy = mover_xy(cr)
+                if math.hypot(gx - cx, gy - cy) <= 14:
+                    ed["sel"] = ("core", i)
+                    ed["motion_sel"] = ("core", i)
+                    ed["drag"] = ("core", i)
+                    self.ed_dirty = True
+                    return
+            for i, fu in enumerate(ed["fuel"]):
+                fx, fy = mover_xy(fu)
+                if math.hypot(gx - fx, gy - fy) <= 14:
+                    ed["sel"] = ("fuel", i)
+                    ed["motion_sel"] = ("fuel", i)
+                    ed["drag"] = ("fuel", i)
+                    self.ed_dirty = True
+                    return
+            for i, w in enumerate(ed["wormholes"]):
+                ax, ay, bx, by = _wormhole_base(w)
+                mouth = None
+                if math.hypot(gx - ax, gy - ay) <= 20:
+                    mouth = "a"
+                elif math.hypot(gx - bx, gy - by) <= 20:
+                    mouth = "b"
+                if mouth is not None:
+                    ed["sel"] = ("wormhole", i)
+                    ed["motion_sel"] = ("wormhole", (i, mouth))
+                    ed["drag"] = None
+                    self.ed_dirty = True
+                    return
+            for i, b in enumerate(ed["barriers"]):
+                if point_in_polygon(gx, gy, _barrier_poly(b)):
+                    ed["sel"] = ("barrier", i)
+                    ed["motion_sel"] = ("barrier", i)
+                    ed["drag"] = None
+                    self.ed_dirty = True
+                    return
+            # empty space: deselect
+            ed["sel"] = None
+            ed["motion_sel"] = None
+            ed["drag"] = None
+            self.ed_dirty = True
+            return
         if tool == "planet":
             for i, p in enumerate(ed["planets"]):
                 if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
@@ -4341,11 +6779,13 @@ class OrbitalGame:
                             del p["repel"]
                         else:
                             p["repel"] = True
-                        ed["sel"] = i
+                        ed["sel"] = ("planet", i)
+                        ed["motion_sel"] = ("planet", i)
                         self.ed_dirty = True
                         return
-                    ed["drag"] = i
-                    ed["sel"] = i
+                    ed["drag"] = ("planet", i)
+                    ed["sel"] = ("planet", i)
+                    ed["motion_sel"] = ("planet", i)
                     self.ed_dirty = True
                     return
             n = len(ed["planets"])
@@ -4354,27 +6794,57 @@ class OrbitalGame:
                     {"x": round(gx), "y": round(gy), "r": 26,
                      "color": PLANET_COLORS[n % len(PLANET_COLORS)],
                      "label": f"P{n + 1}"})
-                ed["sel"] = n
+                ed["sel"] = ("planet", n)
+                ed["motion_sel"] = ("planet", n)
         elif tool == "start":
-            if not point_in_barriers(gx, gy, ed["barriers"]) \
+            if len(ed["starts"]) >= STARTS_MAX:
+                self.message = f"At most {STARTS_MAX} start pads."
+            elif not point_in_barriers(gx, gy, barriers_at(ed["barriers"],
+                                                           0.0)) \
                     and not _ed_on_planet(ed, gx, gy):
-                # placing the pad fresh clears any motion it had
-                ed["start"] = {"x": round(gx), "y": round(gy)}
+                ed["starts"].append({"x": round(gx), "y": round(gy)})
+                ed["sel"] = ("start", len(ed["starts"]) - 1)
+                ed["motion_sel"] = ("mover", ("start",
+                                              len(ed["starts"]) - 1))
         elif tool == "target":
-            if not point_in_barriers(gx, gy, ed["barriers"]) \
+            if len(ed["targets"]) >= DOCKS_MAX:
+                self.message = f"At most {DOCKS_MAX} docks."
+            elif not point_in_barriers(gx, gy, barriers_at(ed["barriers"],
+                                                           0.0)) \
                     and not _ed_on_planet(ed, gx, gy):
-                ed["target"] = {"x": round(gx), "y": round(gy)}
+                ed["targets"].append({"x": round(gx), "y": round(gy)})
+                ed["sel"] = ("target", len(ed["targets"]) - 1)
+                ed["motion_sel"] = ("mover", ("target",
+                                              len(ed["targets"]) - 1))
         elif tool == "core":
             if len(ed["cores"]) < 24:
-                ed["cores"].append([round(gx), round(gy)])
+                if _near_wormhole(gx, gy, ed["wormholes"], dist=41.0):
+                    # a core that close to a mouth is uncollectable -
+                    # the warp (17 px) swallows the ship before it can
+                    # reach the core (19 px). The check is against the
+                    # mouths' current position; a moving mouth may
+                    # still sweep past it later.
+                    self.message = ("Too close to a wormhole mouth - "
+                                    "cores need 41 px of room.")
+                else:
+                    ed["cores"].append([round(gx), round(gy)])
         elif tool == "fuel":
-            for i, (fx, fy) in enumerate(ed["fuel"]):
+            for i, fu in enumerate(ed["fuel"]):
+                fx, fy = _pickup_pos(fu, 0.0)
                 if math.hypot(gx - fx, gy - fy) <= 14:
                     del ed["fuel"][i]
                     self.ed_dirty = True
                     return
             if len(ed["fuel"]) < FUEL_MAX:
-                ed["fuel"].append([round(gx), round(gy)])
+                if _near_wormhole(gx, gy, ed["wormholes"], dist=41.0):
+                    # a canister that close to a mouth is
+                    # uncollectable - the warp (17 px) swallows the
+                    # ship before it can reach the fuel (19 px),
+                    # the same rule the Core tool enforces.
+                    self.message = ("Too close to a wormhole mouth - "
+                                    "fuel needs 41 px of room.")
+                else:
+                    ed["fuel"].append([round(gx), round(gy)])
         elif tool == "shape":
             if ed["shape_poly"] is None:
                 ed["shape_poly"] = []
@@ -4418,15 +6888,16 @@ class OrbitalGame:
                                                   p["x"] - gx), 4)}
                     p.pop("path", None)   # one motion type per planet
                     ed["orbit_next"] = None
-                    ed["sel"] = i
+                    ed["sel"] = ("planet", i)
+                    ed["motion_sel"] = ("planet", i)
             elif ed["orbit_mover"] is not None:
                 # a pad/dock is armed: click its center point, or
                 # click it again to cancel
-                mv = ed["start"] if ed["orbit_mover"] == "start" \
-                    else ed["target"]
+                mkey, mi = ed["orbit_mover"]
+                mv = ed["starts" if mkey == "start"
+                       else "targets"][mi]
                 mx, my = mover_xy(mv)
-                rad = 16 if ed["orbit_mover"] == "start" \
-                    else DOCK_RADIUS + 4
+                rad = 16 if mkey == "start" else DOCK_RADIUS + 4
                 if math.hypot(gx - mx, gy - my) <= rad:
                     ed["orbit_mover"] = None      # clicked it: cancel
                 else:
@@ -4438,27 +6909,238 @@ class OrbitalGame:
                         "speed": 0.25,
                         "phase": round(math.atan2(my - gy, mx - gx), 4)}
                     mv.pop("path", None)   # one motion type each
+                    ed["motion_sel"] = ("mover", ed["orbit_mover"])
                     ed["orbit_mover"] = None
+            elif ed.get("orbit_barrier") is not None:
+                # a barrier is armed: click its orbit center, or
+                # click the barrier again to cancel
+                i = ed["orbit_barrier"]
+                if i >= len(ed["barriers"]):
+                    ed["orbit_barrier"] = None   # the wall is gone
+                else:
+                    b = ed["barriers"][i]
+                    poly = _barrier_poly(b)
+                    cx, cy = barrier_centroid(poly)
+                    if point_in_polygon(gx, gy, poly):
+                        ed["orbit_barrier"] = None  # clicked it: cancel
+                    else:
+                        if not isinstance(b, dict):
+                            b = {"poly": [list(q) for q in poly]}
+                            ed["barriers"][i] = b
+                        radius = max(30.0, min(380.0, math.hypot(
+                            gx - cx, gy - cy)))
+                        b["orbit"] = {
+                            "cx": round(gx), "cy": round(gy),
+                            "radius": round(radius, 1),
+                            "speed": 0.25,
+                            "phase": round(math.atan2(cy - gy,
+                                                      cx - gx), 4)}
+                        b.pop("path", None)   # one motion type each
+                        ed["orbit_barrier"] = None
+                        ed["motion_sel"] = ("barrier", i)
+            elif ed.get("orbit_core") is not None:
+                # a core is armed: click its orbit center, or click
+                # the core again to cancel
+                i = ed["orbit_core"]
+                if i >= len(ed["cores"]):
+                    ed["orbit_core"] = None   # the core is gone
+                else:
+                    cx, cy = _pickup_pos(ed["cores"][i], 0.0)
+                    if math.hypot(gx - cx, gy - cy) <= 14:
+                        ed["orbit_core"] = None  # clicked it: cancel
+                    else:
+                        if not isinstance(ed["cores"][i], dict):
+                            ed["cores"][i] = {"x": round(cx),
+                                              "y": round(cy)}
+                        c = ed["cores"][i]
+                        radius = max(30.0, min(380.0, math.hypot(
+                            gx - cx, gy - cy)))
+                        c["orbit"] = {
+                            "cx": round(gx), "cy": round(gy),
+                            "radius": round(radius, 1),
+                            "speed": 0.25,
+                            "phase": round(math.atan2(cy - gy,
+                                                      cx - gx), 4)}
+                        c.pop("path", None)   # one motion type each
+                        ed["orbit_core"] = None
+                        ed["motion_sel"] = ("core", i)
+            elif ed.get("orbit_fuel") is not None:
+                # a fuel canister is armed: click its orbit center,
+                # or click the canister again to cancel
+                i = ed["orbit_fuel"]
+                if i >= len(ed["fuel"]):
+                    ed["orbit_fuel"] = None   # the canister is gone
+                else:
+                    fx, fy = _pickup_pos(ed["fuel"][i], 0.0)
+                    if math.hypot(gx - fx, gy - fy) <= 14:
+                        ed["orbit_fuel"] = None  # clicked it: cancel
+                    else:
+                        if not isinstance(ed["fuel"][i], dict):
+                            ed["fuel"][i] = {"x": round(fx),
+                                             "y": round(fy)}
+                        f = ed["fuel"][i]
+                        radius = max(30.0, min(380.0, math.hypot(
+                            gx - fx, gy - fy)))
+                        f["orbit"] = {
+                            "cx": round(gx), "cy": round(gy),
+                            "radius": round(radius, 1),
+                            "speed": 0.25,
+                            "phase": round(math.atan2(fy - gy,
+                                                      fx - gx), 4)}
+                        f.pop("path", None)   # one motion type each
+                        ed["orbit_fuel"] = None
+                        ed["motion_sel"] = ("fuel", i)
+            elif ed.get("orbit_wormhole") is not None:
+                # a wormhole mouth is armed: click its orbit center, or
+                # click the mouth again to cancel - the other mouth is
+                # untouched, so one mouth can orbit while the other
+                # sits still
+                i, mouth = ed["orbit_wormhole"]
+                if i >= len(ed["wormholes"]):
+                    ed["orbit_wormhole"] = None   # the pair is gone
+                else:
+                    ax, ay, bx, by = _wormhole_base(ed["wormholes"][i])
+                    mx, my = (ax, ay) if mouth == "a" else (bx, by)
+                    if math.hypot(gx - mx, gy - my) <= 20:
+                        ed["orbit_wormhole"] = None  # clicked it: cancel
+                    else:
+                        w = ed["wormholes"][i]
+                        if not isinstance(w, dict):
+                            w = {"a": {"x": ax, "y": ay},
+                                 "b": {"x": bx, "y": by}}
+                            ed["wormholes"][i] = w
+                        mv = w[mouth]
+                        if not isinstance(mv, dict):
+                            mv = {"x": mx, "y": my}
+                            w[mouth] = mv
+                        radius = max(30.0, min(380.0, math.hypot(
+                            gx - mx, gy - my)))
+                        if gx - radius < 0 or gx + radius > WIDTH \
+                                or gy - radius < 0 \
+                                or gy + radius > HEIGHT:
+                            # the mouth would sweep off the field: a
+                            # warp to an off-field mouth strands the
+                            # probe, so refuse the orbit
+                            self.message = ("That orbit would carry "
+                                            "the mouth off the field.")
+                            ed["orbit_wormhole"] = None
+                        else:
+                            mv["orbit"] = {
+                                "cx": round(gx), "cy": round(gy),
+                                "radius": round(radius, 1),
+                                "speed": 0.25,
+                                "phase": round(math.atan2(my - gy,
+                                                          mx - gx), 4)}
+                            mv.pop("path", None)  # one motion type each
+                            ed["orbit_wormhole"] = None
+                            ed["motion_sel"] = ("wormhole", (i, mouth))
             else:
+                hit = None
                 for i, p in enumerate(ed["planets"]):
                     if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
-                        ed["sel"] = i
+                        hit = ("planet", i)
+                        break
+                if hit is None:
+                    for key, lst, rad in (("start", ed["starts"], 16),
+                                          ("target", ed["targets"],
+                                           DOCK_RADIUS + 4)):
+                        for mi, mv in enumerate(lst):
+                            mx, my = mover_xy(mv)
+                            if math.hypot(gx - mx, gy - my) <= rad:
+                                hit = ("mover", (key, mi))
+                                break
+                        if hit is not None:
+                            break
+                if hit is None:
+                    for i, b in enumerate(ed["barriers"]):
+                        if point_in_polygon(gx, gy, _barrier_poly(b)):
+                            hit = ("barrier", i)
+                            break
+                if hit is None:
+                    for i, c in enumerate(ed["cores"]):
+                        cx, cy = _pickup_pos(c, 0.0)
+                        if math.hypot(gx - cx, gy - cy) <= 14:
+                            hit = ("core", i)
+                            break
+                if hit is None:
+                    for i, f in enumerate(ed["fuel"]):
+                        fx, fy = _pickup_pos(f, 0.0)
+                        if math.hypot(gx - fx, gy - fy) <= 14:
+                            hit = ("fuel", i)
+                            break
+                if hit is None:
+                    for i, w in enumerate(ed["wormholes"]):
+                        ax, ay, bx, by = _wormhole_base(w)
+                        mouth = None
+                        if math.hypot(gx - ax, gy - ay) <= 20:
+                            mouth = "a"
+                        elif math.hypot(gx - bx, gy - by) <= 20:
+                            mouth = "b"
+                        if mouth is not None:
+                            hit = ("wormhole", (i, mouth))
+                            break
+                if hit is not None:
+                    kind, idx = hit
+                    if kind == "planet":
+                        p = ed["planets"][idx]
+                        ed["sel"] = ("planet", idx)
                         if "orbit" in p:
                             del p["orbit"]       # click again: stop it
+                            if ed.get("motion_sel") == ("planet", idx):
+                                ed["motion_sel"] = None
                         else:
-                            ed["orbit_next"] = i
-                        break
-                else:
-                    # no planet: the pad and the dock can orbit too
-                    for key, rad in (("start", 16),
-                                     ("target", DOCK_RADIUS + 4)):
-                        mx, my = mover_xy(ed[key])
-                        if math.hypot(gx - mx, gy - my) <= rad:
-                            if "orbit" in ed[key]:
-                                del ed[key]["orbit"]   # stop it
-                            else:
-                                ed["orbit_mover"] = key
-                            break
+                            ed["orbit_next"] = idx
+                            ed["motion_sel"] = ("planet", idx)
+                    elif kind == "mover":
+                        mkey, mi = idx
+                        mv = ed["starts" if mkey == "start"
+                                 else "targets"][mi]
+                        if "orbit" in mv:
+                            del mv["orbit"]   # stop it
+                            if ed.get("motion_sel") == ("mover", idx):
+                                ed["motion_sel"] = None
+                        else:
+                            ed["orbit_mover"] = idx
+                            ed["motion_sel"] = ("mover", idx)
+                    elif kind == "barrier":
+                        b = ed["barriers"][idx]
+                        if isinstance(b, dict) and "orbit" in b:
+                            del b["orbit"]       # click again: stop it
+                            if ed.get("motion_sel") == ("barrier", idx):
+                                ed["motion_sel"] = None
+                        else:
+                            ed["orbit_barrier"] = idx
+                            ed["motion_sel"] = ("barrier", idx)
+                    elif kind == "core":
+                        c = ed["cores"][idx]
+                        if isinstance(c, dict) and "orbit" in c:
+                            del c["orbit"]       # click again: stop it
+                            if ed.get("motion_sel") == ("core", idx):
+                                ed["motion_sel"] = None
+                        else:
+                            ed["orbit_core"] = idx
+                            ed["motion_sel"] = ("core", idx)
+                    elif kind == "fuel":
+                        f = ed["fuel"][idx]
+                        if isinstance(f, dict) and "orbit" in f:
+                            del f["orbit"]       # click again: stop it
+                            if ed.get("motion_sel") == ("fuel", idx):
+                                ed["motion_sel"] = None
+                        else:
+                            ed["orbit_fuel"] = idx
+                            ed["motion_sel"] = ("fuel", idx)
+                    else:
+                        # a wormhole mouth: idx is (i, "a") or (i, "b")
+                        i, mouth = idx
+                        w = ed["wormholes"][i]
+                        mv = w.get(mouth) if isinstance(w, dict) else None
+                        if isinstance(mv, dict) and "orbit" in mv:
+                            del mv["orbit"]      # click again: stop it
+                            if ed.get("motion_sel") == ("wormhole", idx):
+                                ed["motion_sel"] = None
+                        else:
+                            ed["orbit_wormhole"] = (i, mouth)
+                            ed["motion_sel"] = ("wormhole", (i, mouth))
         elif tool == "path":
             hit = None
             for i, p in enumerate(ed["planets"]):
@@ -4468,7 +7150,160 @@ class OrbitalGame:
             if ed["path_next"] is not None \
                     and ed["path_next"] >= len(ed["planets"]):
                 ed["path_next"] = None   # the planet it pointed at is gone
-            if ed["path_next"] is not None:
+            if ed.get("path_barrier") is not None:
+                i = ed["path_barrier"]
+                if i >= len(ed["barriers"]):
+                    ed["path_barrier"] = None   # the wall is gone
+                else:
+                    b = ed["barriers"][i]
+                    poly = _barrier_poly(b)
+                    if point_in_polygon(gx, gy, poly):
+                        # Clicked the armed barrier again: finish. A
+                        # path with fewer than 2 points is no path.
+                        if isinstance(b, dict) and "path" in b \
+                                and len(b["path"]["pts"]) < 2:
+                            del b["path"]
+                        ed["path_barrier"] = None
+                        self.ed_dirty = True
+                        return
+                    if hit is None:
+                        if not isinstance(b, dict):
+                            b = {"poly": [list(q) for q in poly]}
+                            ed["barriers"][i] = b
+                        if "path" not in b:
+                            cx, cy = barrier_centroid(poly)
+                            b["path"] = {"pts": [[round(cx), round(cy)]],
+                                         "speed": 60.0, "phase": 0.0}
+                            b.pop("orbit", None)  # one motion type each
+                        if len(b["path"]["pts"]) < 20:
+                            b["path"]["pts"].append([round(gx), round(gy)])
+                        self.ed_dirty = True
+                        return
+                    # clicked a planet: finish this one, then treat
+                    # it as a fresh click on the new planet below
+                    if isinstance(b, dict) and "path" in b \
+                            and len(b["path"]["pts"]) < 2:
+                        del b["path"]
+                    ed["path_barrier"] = None
+            elif ed.get("path_core") is not None:
+                i = ed["path_core"]
+                if i >= len(ed["cores"]):
+                    ed["path_core"] = None   # the core is gone
+                else:
+                    cx, cy = _pickup_pos(ed["cores"][i], 0.0)
+                    if math.hypot(gx - cx, gy - cy) <= 14:
+                        # Clicked the armed core again: finish. A
+                        # path with fewer than 2 points is no path.
+                        c = ed["cores"][i]
+                        if isinstance(c, dict) and "path" in c \
+                                and len(c["path"]["pts"]) < 2:
+                            del c["path"]
+                        ed["path_core"] = None
+                        self.ed_dirty = True
+                        return
+                    if hit is None:
+                        if not isinstance(ed["cores"][i], dict):
+                            ed["cores"][i] = {"x": round(cx),
+                                              "y": round(cy)}
+                        c = ed["cores"][i]
+                        if "path" not in c:
+                            c["path"] = {"pts": [[round(cx), round(cy)]],
+                                         "speed": 60.0, "phase": 0.0}
+                            c.pop("orbit", None)  # one motion type each
+                        if len(c["path"]["pts"]) < 20:
+                            c["path"]["pts"].append([round(gx), round(gy)])
+                        self.ed_dirty = True
+                        return
+                    # clicked a planet: finish this one, then treat
+                    # it as a fresh click on the new planet below
+                    c = ed["cores"][i]
+                    if isinstance(c, dict) and "path" in c \
+                            and len(c["path"]["pts"]) < 2:
+                        del c["path"]
+                    ed["path_core"] = None
+            elif ed.get("path_fuel") is not None:
+                i = ed["path_fuel"]
+                if i >= len(ed["fuel"]):
+                    ed["path_fuel"] = None   # the canister is gone
+                else:
+                    fx, fy = _pickup_pos(ed["fuel"][i], 0.0)
+                    if math.hypot(gx - fx, gy - fy) <= 14:
+                        # Clicked the armed canister again: finish. A
+                        # path with fewer than 2 points is no path.
+                        f = ed["fuel"][i]
+                        if isinstance(f, dict) and "path" in f \
+                                and len(f["path"]["pts"]) < 2:
+                            del f["path"]
+                        ed["path_fuel"] = None
+                        self.ed_dirty = True
+                        return
+                    if hit is None:
+                        if not isinstance(ed["fuel"][i], dict):
+                            ed["fuel"][i] = {"x": round(fx),
+                                             "y": round(fy)}
+                        f = ed["fuel"][i]
+                        if "path" not in f:
+                            f["path"] = {"pts": [[round(fx), round(fy)]],
+                                         "speed": 60.0, "phase": 0.0}
+                            f.pop("orbit", None)  # one motion type each
+                        if len(f["path"]["pts"]) < 20:
+                            f["path"]["pts"].append([round(gx), round(gy)])
+                        self.ed_dirty = True
+                        return
+                    # clicked a planet: finish this one, then treat
+                    # it as a fresh click on the new planet below
+                    f = ed["fuel"][i]
+                    if isinstance(f, dict) and "path" in f \
+                            and len(f["path"]["pts"]) < 2:
+                        del f["path"]
+                    ed["path_fuel"] = None
+            elif ed.get("path_wormhole") is not None:
+                i, mouth = ed["path_wormhole"]
+                if i >= len(ed["wormholes"]):
+                    ed["path_wormhole"] = None   # the pair is gone
+                else:
+                    ax, ay, bx, by = _wormhole_base(ed["wormholes"][i])
+                    mx, my = (ax, ay) if mouth == "a" else (bx, by)
+                    if math.hypot(gx - mx, gy - my) <= 20:
+                        # Clicked the mouth again: finish. A path with
+                        # fewer than 2 points is no path.
+                        w = ed["wormholes"][i]
+                        if isinstance(w, dict) \
+                                and isinstance(w.get(mouth), dict) \
+                                and "path" in w[mouth] \
+                                and len(w[mouth]["path"]["pts"]) < 2:
+                            del w[mouth]["path"]
+                        ed["path_wormhole"] = None
+                        self.ed_dirty = True
+                        return
+                    if hit is None:
+                        w = ed["wormholes"][i]
+                        if not isinstance(w, dict):
+                            w = {"a": {"x": ax, "y": ay},
+                                 "b": {"x": bx, "y": by}}
+                            ed["wormholes"][i] = w
+                        mv = w[mouth]
+                        if not isinstance(mv, dict):
+                            mv = {"x": mx, "y": my}
+                            w[mouth] = mv
+                        if "path" not in mv:
+                            mv["path"] = {"pts": [[round(mx), round(my)]],
+                                          "speed": 60.0, "phase": 0.0}
+                            mv.pop("orbit", None)  # one motion type each
+                        if len(mv["path"]["pts"]) < 20:
+                            mv["path"]["pts"].append([round(gx), round(gy)])
+                        self.ed_dirty = True
+                        return
+                    # clicked a planet: finish this one, then treat
+                    # it as a fresh click on the new planet below
+                    w = ed["wormholes"][i]
+                    if isinstance(w, dict) \
+                            and isinstance(w.get(mouth), dict) \
+                            and "path" in w[mouth] \
+                            and len(w[mouth]["path"]["pts"]) < 2:
+                        del w[mouth]["path"]
+                    ed["path_wormhole"] = None
+            elif ed["path_next"] is not None:
                 i = ed["path_next"]
                 p = ed["planets"][i]
                 if hit == i:
@@ -4477,7 +7312,7 @@ class OrbitalGame:
                     if "path" in p and len(p["path"]["pts"]) < 2:
                         del p["path"]
                     ed["path_next"] = None
-                    ed["sel"] = i
+                    ed["sel"] = ("planet", i)
                     self.ed_dirty = True
                     return
                 if hit is None:
@@ -4497,11 +7332,11 @@ class OrbitalGame:
             elif ed["path_mover"] is not None:
                 # a pad/dock is armed for a path: waypoints, or click
                 # it again to finish
-                mv = ed["start"] if ed["path_mover"] == "start" \
-                    else ed["target"]
+                mkey, mi = ed["path_mover"]
+                mv = ed["starts" if mkey == "start"
+                       else "targets"][mi]
                 mx, my = mover_xy(mv)
-                rad = 16 if ed["path_mover"] == "start" \
-                    else DOCK_RADIUS + 4
+                rad = 16 if mkey == "start" else DOCK_RADIUS + 4
                 if math.hypot(gx - mx, gy - my) <= rad:
                     if "path" in mv and len(mv["path"]["pts"]) < 2:
                         del mv["path"]
@@ -4522,7 +7357,7 @@ class OrbitalGame:
                 ed["path_mover"] = None
             if hit is not None:
                 p = ed["planets"][hit]
-                ed["sel"] = hit
+                ed["sel"] = ("planet", hit)
                 if shift and "path" in p:
                     # Shift+click a pathed planet: toggle LOOP - the
                     # planet rides its route in a circle, back to the
@@ -4531,26 +7366,236 @@ class OrbitalGame:
                         del p["path"]["loop"]
                     else:
                         p["path"]["loop"] = True
+                    ed["motion_sel"] = ("planet", hit)
                 elif "path" in p:
                     del p["path"]        # click a pathed planet: stop it
+                    if ed.get("motion_sel") == ("planet", hit):
+                        ed["motion_sel"] = None
                 else:
                     ed["path_next"] = hit
+                    ed["motion_sel"] = ("planet", hit)
                 self.ed_dirty = True
                 return
             # no planet: arm the pad or the dock for a path
-            for key, rad in (("start", 16), ("target", DOCK_RADIUS + 4)):
-                mx, my = mover_xy(ed[key])
-                if math.hypot(gx - mx, gy - my) <= rad:
-                    mv = ed[key]
+            for key, lst, rad in (("start", ed["starts"], 16),
+                                  ("target", ed["targets"],
+                                   DOCK_RADIUS + 4)):
+                for mi, mv in enumerate(lst):
+                    mx, my = mover_xy(mv)
+                    if math.hypot(gx - mx, gy - my) > rad:
+                        continue
                     if shift and "path" in mv:
                         if mv["path"].get("loop"):
                             del mv["path"]["loop"]
                         else:
                             mv["path"]["loop"] = True
+                        ed["motion_sel"] = ("mover", (key, mi))
                     elif "path" in mv:
                         del mv["path"]   # click a pathed mover: stop it
+                        if ed.get("motion_sel") == ("mover", (key, mi)):
+                            ed["motion_sel"] = None
                     else:
-                        ed["path_mover"] = key
+                        ed["path_mover"] = (key, mi)
+                        ed["motion_sel"] = ("mover", (key, mi))
+                    self.ed_dirty = True
+                    return
+            # no planet or mover: arm a barrier for a path
+            for i, b in enumerate(ed["barriers"]):
+                if point_in_polygon(gx, gy, _barrier_poly(b)):
+                    if isinstance(b, dict) and "path" in b:
+                        if shift:
+                            if b["path"].get("loop"):
+                                del b["path"]["loop"]
+                            else:
+                                b["path"]["loop"] = True
+                            ed["motion_sel"] = ("barrier", i)
+                        else:
+                            del b["path"]   # click a pathed wall: stop it
+                            if ed.get("motion_sel") == ("barrier", i):
+                                ed["motion_sel"] = None
+                    else:
+                        ed["path_barrier"] = i
+                        ed["motion_sel"] = ("barrier", i)
+                    self.ed_dirty = True
+                    return
+            # no planet, mover or barrier: arm a core for a path
+            for i, c in enumerate(ed["cores"]):
+                cx, cy = _pickup_pos(c, 0.0)
+                if math.hypot(gx - cx, gy - cy) <= 14:
+                    if isinstance(c, dict) and "path" in c:
+                        if shift:
+                            if c["path"].get("loop"):
+                                del c["path"]["loop"]
+                            else:
+                                c["path"]["loop"] = True
+                            ed["motion_sel"] = ("core", i)
+                        else:
+                            del c["path"]   # click a pathed core: stop it
+                            if ed.get("motion_sel") == ("core", i):
+                                ed["motion_sel"] = None
+                    else:
+                        ed["path_core"] = i
+                        ed["motion_sel"] = ("core", i)
+                    self.ed_dirty = True
+                    return
+            # or a fuel canister
+            for i, f in enumerate(ed["fuel"]):
+                fx, fy = _pickup_pos(f, 0.0)
+                if math.hypot(gx - fx, gy - fy) <= 14:
+                    if isinstance(f, dict) and "path" in f:
+                        if shift:
+                            if f["path"].get("loop"):
+                                del f["path"]["loop"]
+                            else:
+                                f["path"]["loop"] = True
+                            ed["motion_sel"] = ("fuel", i)
+                        else:
+                            del f["path"]  # click a pathed canister: stop it
+                            if ed.get("motion_sel") == ("fuel", i):
+                                ed["motion_sel"] = None
+                    else:
+                        ed["path_fuel"] = i
+                        ed["motion_sel"] = ("fuel", i)
+                    self.ed_dirty = True
+                    return
+            # or a wormhole mouth
+            for i, w in enumerate(ed["wormholes"]):
+                ax, ay, bx, by = _wormhole_base(w)
+                mouth = None
+                if math.hypot(gx - ax, gy - ay) <= 20:
+                    mouth = "a"
+                elif math.hypot(gx - bx, gy - by) <= 20:
+                    mouth = "b"
+                if mouth is None:
+                    continue
+                mv = w.get(mouth) if isinstance(w, dict) else None
+                if isinstance(mv, dict) and "path" in mv:
+                    if shift:
+                        if mv["path"].get("loop"):
+                            del mv["path"]["loop"]
+                        else:
+                            mv["path"]["loop"] = True
+                        ed["motion_sel"] = ("wormhole", (i, mouth))
+                    else:
+                        del mv["path"]  # click a pathed mouth: stop it
+                        if ed.get("motion_sel") == ("wormhole",
+                                                    (i, mouth)):
+                            ed["motion_sel"] = None
+                else:
+                    ed["path_wormhole"] = (i, mouth)
+                    ed["motion_sel"] = ("wormhole", (i, mouth))
+                self.ed_dirty = True
+                return
+        elif tool == "pulse":
+            # click a planet to make its gravity blink on and off
+            # (2 s on, 2 s off by default); click it again to stop it
+            for i, p in enumerate(ed["planets"]):
+                if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
+                    ed["sel"] = ("planet", i)
+                    if p.get("pulse"):
+                        del p["pulse"]
+                    else:
+                        p["pulse"] = {"period": 4.0, "on": 2.0,
+                                      "phase": 0.0}
+                    self.ed_dirty = True
+                    return
+            # pads and docks blink the same way (their movers are
+            # always dicts, so the pulse just comes and goes)
+            for key, lst, rad in (("start", ed["starts"], 16),
+                                  ("target", ed["targets"],
+                                   DOCK_RADIUS + 4)):
+                for mi, mv in enumerate(lst):
+                    mx, my = mover_xy(mv)
+                    if math.hypot(gx - mx, gy - my) <= rad:
+                        ed["sel"] = (key, mi)
+                        ed["motion_sel"] = ("mover", (key, mi))
+                        if mv.get("pulse"):
+                            del mv["pulse"]
+                        else:
+                            mv["pulse"] = {"period": 4.0, "on": 2.0,
+                                           "phase": 0.0}
+                        self.ed_dirty = True
+                        return
+            # cores and fuel: a plain [x, y] becomes a dict when a
+            # pulse is added, and goes back to plain when the pulse
+            # leaves and nothing else moves it
+            for key, lst in (("core", ed["cores"]),
+                             ("fuel", ed["fuel"])):
+                for i, entry in enumerate(lst):
+                    ex, ey = _pickup_pos(entry, 0.0)
+                    if math.hypot(gx - ex, gy - ey) <= 14:
+                        ed["sel"] = (key, i)
+                        ed["motion_sel"] = (key, i)
+                        if isinstance(entry, dict) and entry.get("pulse"):
+                            del entry["pulse"]
+                            if not entry.get("orbit") \
+                                    and not entry.get("path"):
+                                lst[i] = [round(entry["x"]),
+                                          round(entry["y"])]
+                        else:
+                            if not isinstance(entry, dict):
+                                entry = {"x": round(ex), "y": round(ey)}
+                                lst[i] = entry
+                            entry["pulse"] = {"period": 4.0, "on": 2.0,
+                                              "phase": 0.0}
+                        self.ed_dirty = True
+                        return
+            # wormholes: the clicked mouth blinks, the other is
+            # untouched - a plain pair becomes a per-mouth dict
+            for i, w in enumerate(ed["wormholes"]):
+                ax, ay, bx, by = _wormhole_base(w)
+                mouth = None
+                if math.hypot(gx - ax, gy - ay) <= 20:
+                    mouth = "a"
+                elif math.hypot(gx - bx, gy - by) <= 20:
+                    mouth = "b"
+                if mouth is None:
+                    continue
+                ed["sel"] = ("wormhole", i)
+                ed["motion_sel"] = ("wormhole", (i, mouth))
+                if not isinstance(w, dict):
+                    w = {"a": {"x": ax, "y": ay},
+                         "b": {"x": bx, "y": by}}
+                    ed["wormholes"][i] = w
+                mv = w[mouth]
+                if not isinstance(mv, dict):
+                    mv = {"x": ax if mouth == "a" else bx,
+                          "y": ay if mouth == "a" else by}
+                    w[mouth] = mv
+                if mv.get("pulse"):
+                    del mv["pulse"]
+                    # a pair with no motion and no pulse anywhere
+                    # goes back to a plain 4-tuple
+                    if not any(isinstance(w.get(m), dict)
+                               and (w[m].get("orbit")
+                                    or w[m].get("path")
+                                    or w[m].get("pulse"))
+                               for m in ("a", "b")):
+                        ed["wormholes"][i] = [ax, ay, bx, by]
+                else:
+                    mv["pulse"] = {"period": 4.0, "on": 2.0,
+                                   "phase": 0.0}
+                self.ed_dirty = True
+                return
+            # barriers: a plain polygon becomes a dict when a pulse
+            # is added, and goes back to plain when it leaves and
+            # nothing else moves it
+            for i, b in enumerate(ed["barriers"]):
+                if point_in_polygon(gx, gy, _barrier_poly(b)):
+                    ed["sel"] = ("barrier", i)
+                    ed["motion_sel"] = ("barrier", i)
+                    if isinstance(b, dict) and b.get("pulse"):
+                        del b["pulse"]
+                        if not b.get("orbit") and not b.get("path"):
+                            ed["barriers"][i] = [list(q)
+                                                 for q in b["poly"]]
+                    else:
+                        if not isinstance(b, dict):
+                            b = {"poly": [list(q)
+                                         for q in _barrier_poly(b)]}
+                            ed["barriers"][i] = b
+                        b["pulse"] = {"period": 4.0, "on": 2.0,
+                                      "phase": 0.0}
                     self.ed_dirty = True
                     return
         elif tool == "barrier":
@@ -4593,24 +7638,60 @@ class OrbitalGame:
                 if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
                     del ed["planets"][i]
                     ed["sel"] = None
+                    ed["motion_sel"] = None   # indices just shifted
                     ed["orbit_next"] = None   # indices just shifted
                     ed["path_next"] = None
                     self.ed_dirty = True
                     return
-            for i, cr in enumerate(ed["cores"]):
-                if math.hypot(gx - cr[0], gy - cr[1]) <= 14:
-                    del ed["cores"][i]
+            for i, st in enumerate(ed["starts"]):
+                sx, sy = mover_xy(st)
+                if math.hypot(gx - sx, gy - sy) <= 16:
+                    if len(ed["starts"]) <= 1:
+                        self.message = ("A level needs a start pad - "
+                            "add another pad first to delete this one.")
+                        return
+                    del ed["starts"][i]
+                    ed["sel"] = None
+                    ed["motion_sel"] = None
+                    ed["drag"] = None
                     self.ed_dirty = True
                     return
-            for i, (fx, fy) in enumerate(ed["fuel"]):
+            for i, tg in enumerate(ed["targets"]):
+                tx, ty = mover_xy(tg)
+                if math.hypot(gx - tx, gy - ty) <= DOCK_RADIUS + 4:
+                    if len(ed["targets"]) <= 1:
+                        self.message = ("A level needs a dock - "
+                            "add another dock first to delete this one.")
+                        return
+                    del ed["targets"][i]
+                    ed["sel"] = None
+                    ed["motion_sel"] = None
+                    ed["drag"] = None
+                    self.ed_dirty = True
+                    return
+            for i, cr in enumerate(ed["cores"]):
+                cx, cy = mover_xy(cr)
+                if math.hypot(gx - cx, gy - cy) <= 14:
+                    del ed["cores"][i]
+                    ed["sel"] = None
+                    ed["motion_sel"] = None   # indices just shifted
+                    self.ed_dirty = True
+                    return
+            for i, fu in enumerate(ed["fuel"]):
+                fx, fy = mover_xy(fu)
                 if math.hypot(gx - fx, gy - fy) <= 14:
                     del ed["fuel"][i]
+                    ed["sel"] = None
+                    ed["motion_sel"] = None   # indices just shifted
                     self.ed_dirty = True
                     return
             for i, w in enumerate(ed["wormholes"]):
-                if math.hypot(gx - w[0], gy - w[1]) <= 20 or \
-                        math.hypot(gx - w[2], gy - w[3]) <= 20:
+                ax, ay, bx, by = _wormhole_base(w)
+                if math.hypot(gx - ax, gy - ay) <= 20 or \
+                        math.hypot(gx - bx, gy - by) <= 20:
                     del ed["wormholes"][i]
+                    ed["sel"] = None
+                    ed["motion_sel"] = None
                     self.ed_dirty = True
                     return
             ed["worm_next"] = None
@@ -4644,7 +7725,7 @@ class OrbitalGame:
             {"x": round(cx), "y": round(cy), "r": round(min(r, 70.0)),
              "color": PLANET_COLORS[n % len(PLANET_COLORS)],
              "label": f"S{n + 1}", "shape": offsets})
-        ed["sel"] = n
+        ed["sel"] = ("planet", n)
         self.ed_dirty = True
 
     def _ed_finish_barrier_poly(self, erase):
@@ -4669,11 +7750,10 @@ class OrbitalGame:
         else:
             if len(ed["barriers"]) >= BARRIER_MAX:
                 return
-            sx, sy = mover_xy(ed["start"])
-            tx, ty = mover_xy(ed["target"])
-            if point_in_polygon(sx, sy, pts) or \
-                    point_in_polygon(tx, ty, pts):
-                return   # a barrier on the pad or dock breaks the level
+            for mv in list(ed["starts"]) + list(ed["targets"]):
+                mx, my = mover_xy(mv)
+                if point_in_polygon(mx, my, pts):
+                    return   # a barrier on a pad or dock breaks the level
             ed["barriers"].append(pts)
         self.ed_dirty = True
 
@@ -4704,11 +7784,10 @@ class OrbitalGame:
             if len(ed["barriers"]) >= BARRIER_MAX:
                 return
             pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-            sx, sy = mover_xy(ed["start"])
-            tx, ty = mover_xy(ed["target"])
-            if point_in_polygon(sx, sy, pts) or \
-                    point_in_polygon(tx, ty, pts):
-                return   # a barrier on the pad or dock breaks the level
+            for mv in list(ed["starts"]) + list(ed["targets"]):
+                mx, my = mover_xy(mv)
+                if point_in_polygon(mx, my, pts):
+                    return   # a barrier on a pad or dock breaks the level
             ed["barriers"].append(pts)
         self.ed_dirty = True
 
@@ -4723,20 +7802,40 @@ class OrbitalGame:
             return
         tool = self.ed_tool.get()
         if tool == "barrier" and self.editor["barrier_poly"]:
+            before = self._ed_snapshot()
             self._ed_finish_barrier_poly(erase=False)
+            self._ed_push_if_changed(before)
         elif tool == "delbarrier" and self.editor["delbarrier_poly"]:
+            before = self._ed_snapshot()
             self._ed_finish_barrier_poly(erase=True)
+            self._ed_push_if_changed(before)
         elif tool == "shape" and self.editor["shape_poly"]:
+            before = self._ed_snapshot()
             self._ed_finish_shape()
+            self._ed_push_if_changed(before)
 
     def _ed_tool_changed(self, *_args):
         """Switching tools drops any half-drawn barrier (a rectangle
         drag or a polygon in progress) - it belongs to the old tool -
-        and any half-placed wormhole mouth or custom shape."""
+        and any half-placed wormhole mouth or custom shape. A real
+        tool switch also drops the selection and any in-progress drag
+        (they belong to the old tool); restoring the same tool after
+        a UI rebuild does not."""
         ed = self.editor
         if ed is None:
             return
+        cur = self.ed_tool.get()
+        prev = getattr(self, "_ed_prev_tool", None)
+        if prev is None:
+            self._ed_prev_tool = cur
+        elif cur != prev:
+            self._ed_prev_tool = cur
+            ed["sel"] = None
+            ed["motion_sel"] = None
+            ed["drag"] = None
         ed["worm_next"] = None
+        ed["orbit_next"] = None
+        ed["path_next"] = None
         ed["barrier_poly"] = None
         ed["barrier_rect"] = None
         ed["barrier_cur"] = None
@@ -4746,6 +7845,14 @@ class OrbitalGame:
         ed["shape_poly"] = None
         ed["orbit_mover"] = None
         ed["path_mover"] = None
+        ed["orbit_barrier"] = None
+        ed["path_barrier"] = None
+        ed["orbit_core"] = None
+        ed["path_core"] = None
+        ed["orbit_fuel"] = None
+        ed["path_fuel"] = None
+        ed["orbit_wormhole"] = None
+        ed["path_wormhole"] = None
         self.ed_dirty = True
 
     def ed_drag(self, gx, gy):
@@ -4764,41 +7871,204 @@ class OrbitalGame:
             return
         if ed["drag"] is None:
             return
-        p = ed["planets"][ed["drag"]]
+        if not ed.get("_drag_undo_pushed"):
+            # a drag pushes once, here at drag start, not once per
+            # drag event - and a press that never becomes a drag
+            # pushes nothing, so undo never replays a no-op click
+            self.ed_push_undo()
+            ed["_drag_undo_pushed"] = True
+        kind, didx = ed["drag"]
         gx = max(30.0, min(WIDTH - 30.0, gx))
         gy = max(30.0, min(HEIGHT - 30.0, gy))
-        if "path" in p:
-            # Dragging a pathed planet moves its whole route.
-            dx, dy = gx - p["x"], gy - p["y"]
-            p["path"]["pts"] = [
-                [round(max(0.0, min(WIDTH, qx + dx))),
-                 round(max(0.0, min(HEIGHT, qy + dy)))]
-                for (qx, qy) in p["path"]["pts"]]
-            p["x"] = round(gx)
-            p["y"] = round(gy)
-        elif "orbit" in p:
-            # Dragging an orbiting planet moves its whole orbit.
-            orb = p["orbit"]
-            orb["cx"] = round(max(0.0, min(WIDTH, orb["cx"]
-                                           + (gx - p["x"]))))
-            orb["cy"] = round(max(0.0, min(HEIGHT, orb["cy"]
-                                           + (gy - p["y"]))))
-            self._ed_sync_orbit_pos(p)
+        if kind == "planet":
+            p = ed["planets"][didx]
+            if "path" in p:
+                # Dragging a pathed planet moves its whole route.
+                dx, dy = gx - p["x"], gy - p["y"]
+                p["path"]["pts"] = [
+                    [round(max(0.0, min(WIDTH, qx + dx))),
+                     round(max(0.0, min(HEIGHT, qy + dy)))]
+                    for (qx, qy) in p["path"]["pts"]]
+                p["x"] = round(gx)
+                p["y"] = round(gy)
+            elif "orbit" in p:
+                # Dragging an orbiting planet moves its whole orbit.
+                orb = p["orbit"]
+                orb["cx"] = round(max(0.0, min(WIDTH, orb["cx"]
+                                               + (gx - p["x"]))))
+                orb["cy"] = round(max(0.0, min(HEIGHT, orb["cy"]
+                                               + (gy - p["y"]))))
+                self._ed_sync_orbit_pos(p)
+            else:
+                p["x"] = round(gx)
+                p["y"] = round(gy)
+        elif kind in ("start", "target"):
+            # Dragging a pad/dock moves it (refused inside a barrier
+            # or a planet's crash radius, like placing one). A moving
+            # pad/dock drags its whole orbit or path along with it.
+            lst = ed["starts"] if kind == "start" else ed["targets"]
+            if didx >= len(lst):
+                return
+            if point_in_barriers(gx, gy, barriers_at(ed["barriers"],
+                                                      0.0)) \
+                    or _ed_on_planet(ed, gx, gy):
+                return
+            mv = lst[didx]
+            ox, oy = mover_xy(mv)
+            dx, dy = round(gx) - ox, round(gy) - oy
+            if isinstance(mv, dict):
+                mv["x"] = round(gx)
+                mv["y"] = round(gy)
+                if "orbit" in mv:
+                    mv["orbit"]["cx"] = round(mv["orbit"]["cx"] + dx)
+                    mv["orbit"]["cy"] = round(mv["orbit"]["cy"] + dy)
+                if "path" in mv:
+                    mv["path"]["pts"] = [
+                        [round(max(0.0, min(WIDTH, qx + dx))),
+                         round(max(0.0, min(HEIGHT, qy + dy)))]
+                        for (qx, qy) in mv["path"]["pts"]]
+            else:
+                lst[didx] = {"x": round(gx), "y": round(gy)}
+        elif kind in ("core", "fuel"):
+            lst = ed["cores"] if kind == "core" else ed["fuel"]
+            if didx >= len(lst):
+                return
+            entry = lst[didx]
+            if isinstance(entry, dict):
+                ox, oy = mover_xy(entry)
+                dx, dy = round(gx) - ox, round(gy) - oy
+                entry["x"] = round(gx)
+                entry["y"] = round(gy)
+                if "orbit" in entry:
+                    entry["orbit"]["cx"] = round(
+                        entry["orbit"]["cx"] + dx)
+                    entry["orbit"]["cy"] = round(
+                        entry["orbit"]["cy"] + dy)
+                if "path" in entry:
+                    entry["path"]["pts"] = [
+                        [round(max(0.0, min(WIDTH, qx + dx))),
+                         round(max(0.0, min(HEIGHT, qy + dy)))]
+                        for (qx, qy) in entry["path"]["pts"]]
+            else:
+                lst[didx] = [round(gx), round(gy)]
         else:
-            p["x"] = round(gx)
-            p["y"] = round(gy)
+            return  # barriers and wormholes select but do not drag
         self.ed_dirty = True
 
     def ed_release(self, _x, _y):
         if self.editor is None:
             return
         self.editor["drag"] = None
+        self.editor["_drag_undo_pushed"] = False
         if self.editor["barrier_rect"] is not None:
+            before = self._ed_snapshot()
             self._ed_finish_barrier_rect(erase=False)
+            self._ed_push_if_changed(before)
         elif self.editor["delbarrier_rect"] is not None:
+            before = self._ed_snapshot()
             self._ed_finish_barrier_rect(erase=True)
+            self._ed_push_if_changed(before)
+
+    def ed_delete_selection(self):
+        """Delete the selected object (Delete / Backspace in the
+        editor). The last pad and the last dock cannot be deleted -
+        a level needs one of each."""
+        if self.mode != "editor":
+            return
+        ed = self.editor
+        if ed is None or ed["sel"] is None:
+            return
+        kind, idx = ed["sel"]
+        if kind == "start" and len(ed["starts"]) <= 1:
+            self.message = "A level needs a start pad - " \
+                "add another pad first to delete this one."
+            return
+        if kind == "target" and len(ed["targets"]) <= 1:
+            self.message = "A level needs a dock - " \
+                "add another dock first to delete this one."
+            return
+        lists = {"planet": ed["planets"], "start": ed["starts"],
+                 "target": ed["targets"], "core": ed["cores"],
+                 "fuel": ed["fuel"], "wormhole": ed["wormholes"],
+                 "barrier": ed["barriers"]}
+        lst = lists.get(kind)
+        if lst is None or idx >= len(lst):
+            return   # stale selection: nothing to delete,
+                     # and no undo step for deleting nothing
+        self.ed_push_undo()
+        del lst[idx]
+        # indices just shifted: drop the selection and motion target
+        ed["sel"] = None
+        ed["motion_sel"] = None
+        ed["drag"] = None
+        self.ed_dirty = True
+
+    def _ed_sync_barrier_orbit_pos(self, b):
+        """A moving barrier's stored polygon is its t=0 position, so
+        after a wheel radius change the polygon is translated to sit
+        on the orbit's t=0 point again (otherwise the wall would
+        orbit a circle displaced from its drawn route)."""
+        orb = b.get("orbit")
+        if not orb:
+            return
+        cx, cy = barrier_centroid(b["poly"])
+        tx = orb["cx"] + math.cos(orb["phase"]) * orb["radius"]
+        ty = orb["cy"] + math.sin(orb["phase"]) * orb["radius"]
+        dx, dy = tx - cx, ty - cy
+        b["poly"] = [[round(q[0] + dx, 1), round(q[1] + dy, 1)]
+                     for q in b["poly"]]
+
+    @staticmethod
+    def _ed_sync_mover_orbit_pos(mv):
+        """A moving pad/dock/wormhole mouth's stored x/y is its
+        t=0 position, so after a wheel radius change it is moved
+        onto the orbit's t=0 point again (otherwise deleting the
+        orbit snaps the pad back to where it was before the
+        orbit grew - the wheel updated the orbit but not the
+        stored position it falls back to)."""
+        orb = mv.get("orbit")
+        if not orb:
+            return
+        mv["x"] = round(orb["cx"] + math.cos(orb["phase"])
+                       * orb["radius"])
+        mv["y"] = round(orb["cy"] + math.sin(orb["phase"])
+                       * orb["radius"])
+
+    def _ed_sync_pickup_orbit_pos(self, entry):
+        """A moving core/fuel's stored x/y is its t=0 position, so
+        after a wheel radius change it is moved onto the orbit's t=0
+        point again (otherwise it would ride a circle displaced from
+        its drawn route)."""
+        orb = entry.get("orbit")
+        if not orb:
+            return
+        entry["x"] = round(orb["cx"] + math.cos(orb["phase"])
+                           * orb["radius"], 1)
+        entry["y"] = round(orb["cy"] + math.sin(orb["phase"])
+                           * orb["radius"], 1)
+
+    def _ed_wheel_pulse(self, pu, direction, shift=False):
+        """One wheel turn on a pulsing object with the Pulse tool:
+        Shift changes the cycle length (1..30 s), otherwise the
+        on-time (0.5 s .. the whole cycle). Same rule as planets."""
+        if shift:
+            period = round(max(1.0, min(30.0,
+                                        pu["period"] + direction * 0.5)), 1)
+            pu["period"] = period
+            pu["on"] = round(max(0.5, min(period, pu["on"])), 1)
+        else:
+            pu["on"] = round(max(0.5, min(pu["period"],
+                                          pu["on"] + direction * 0.5)), 1)
 
     def ed_wheel(self, gx, gy, direction, shift=False):
+        """One editor wheel turn: same snapshot rule as a press."""
+        if self.editor is None:
+            return
+        before = self._ed_snapshot()
+        self._ed_wheel_inner(gx, gy, direction, shift)
+        self._ed_push_if_changed(before)
+
+    def _ed_wheel_inner(self, gx, gy, direction, shift=False):
         ed = self.editor
         if ed is None:
             return
@@ -4806,19 +8076,21 @@ class OrbitalGame:
         for i, p in enumerate(ed["planets"]):
             if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 6:
                 target = p
-                ed["sel"] = i
+                ed["sel"] = ("planet", i)
+                ed["motion_sel"] = ("planet", i)
                 break
-        if target is None and ed["sel"] is not None \
-                and ed["sel"] < len(ed["planets"]):
-            target = ed["planets"][ed["sel"]]
         if target is None:
             # no planet under the wheel: the pad and the dock take
             # the wheel for their own orbit/path
             tool = self.ed_tool.get()
-            for key, rad in (("start", 16), ("target", DOCK_RADIUS + 4)):
-                mx, my = mover_xy(ed[key])
-                if math.hypot(gx - mx, gy - my) <= rad:
-                    mv = ed[key]
+            for key, lst, rad in (("start", ed["starts"], 16),
+                                  ("target", ed["targets"],
+                                   DOCK_RADIUS + 4)):
+                for mi, mv in enumerate(lst):
+                    mx, my = mover_xy(mv)
+                    if math.hypot(gx - mx, gy - my) > rad:
+                        continue
+                    ed["motion_sel"] = ("mover", (key, mi))
                     if tool == "path" and "path" in mv:
                         pth = mv["path"]
                         pth["speed"] = round(max(5.0, min(300.0,
@@ -4840,8 +8112,135 @@ class OrbitalGame:
                                                                  orb["radius"]
                                                                  + direction
                                                                  * 5)), 1)
+                            self._ed_sync_mover_orbit_pos(mv)
                         self.ed_dirty = True
                         return
+                    if tool == "pulse" and "pulse" in mv:
+                        self._ed_wheel_pulse(mv["pulse"], direction,
+                                             shift)
+                        self.ed_dirty = True
+                        return
+            # no planet or mover under the wheel: a moving barrier
+            # takes it for its own orbit/path speed
+            tool = self.ed_tool.get()
+            for i, b in enumerate(ed["barriers"]):
+                if not isinstance(b, dict):
+                    continue
+                if not point_in_polygon(gx, gy, b["poly"]):
+                    continue
+                ed["motion_sel"] = ("barrier", i)
+                if tool == "path" and "path" in b:
+                    pth = b["path"]
+                    pth["speed"] = round(max(5.0, min(300.0,
+                                                       pth["speed"]
+                                                       + direction * 5)),
+                                         1)
+                    self.ed_dirty = True
+                    return
+                if tool == "orbit" and "orbit" in b:
+                    orb = b["orbit"]
+                    if shift:
+                        speed = orb["speed"] + direction * 0.05
+                        speed = max(-1.5, min(1.5, speed))
+                        if abs(speed) < 0.025:
+                            speed = 0.05 if direction > 0 else -0.05
+                        orb["speed"] = round(speed, 2)
+                    else:
+                        orb["radius"] = round(max(30.0, min(380.0,
+                                                             orb["radius"]
+                                                             + direction
+                                                             * 5)), 1)
+                        self._ed_sync_barrier_orbit_pos(b)
+                    self.ed_dirty = True
+                    return
+                if tool == "pulse" and "pulse" in b:
+                    self._ed_wheel_pulse(b["pulse"], direction, shift)
+                    self.ed_dirty = True
+                    return
+            # a moving core or fuel canister takes the wheel too
+            for key, entries in (("core", ed["cores"]),
+                                 ("fuel", ed["fuel"])):
+                for i, entry in enumerate(entries):
+                    if not isinstance(entry, dict):
+                        continue
+                    ex, ey = _pickup_pos(entry, 0.0)
+                    if math.hypot(gx - ex, gy - ey) > 14:
+                        continue
+                    ed["motion_sel"] = (key, i)
+                    if tool == "path" and "path" in entry:
+                        pth = entry["path"]
+                        pth["speed"] = round(max(5.0, min(300.0,
+                                                           pth["speed"]
+                                                           + direction * 5)),
+                                             1)
+                        self.ed_dirty = True
+                        return
+                    if tool == "orbit" and "orbit" in entry:
+                        orb = entry["orbit"]
+                        if shift:
+                            speed = orb["speed"] + direction * 0.05
+                            speed = max(-1.5, min(1.5, speed))
+                            if abs(speed) < 0.025:
+                                speed = 0.05 if direction > 0 else -0.05
+                            orb["speed"] = round(speed, 2)
+                        else:
+                            orb["radius"] = round(max(30.0, min(380.0,
+                                                                 orb["radius"]
+                                                                 + direction
+                                                                 * 5)), 1)
+                            self._ed_sync_pickup_orbit_pos(entry)
+                        self.ed_dirty = True
+                        return
+                    if tool == "pulse" and "pulse" in entry:
+                        self._ed_wheel_pulse(entry["pulse"], direction,
+                                             shift)
+                        self.ed_dirty = True
+                        return
+            # a moving wormhole mouth takes the wheel too - over
+            # either mouth
+            for i, w in enumerate(ed["wormholes"]):
+                if not isinstance(w, dict):
+                    continue
+                ax, ay, bx, by = _wormhole_base(w)
+                mouth = None
+                if math.hypot(gx - ax, gy - ay) <= 20:
+                    mouth = "a"
+                elif math.hypot(gx - bx, gy - by) <= 20:
+                    mouth = "b"
+                if mouth is None:
+                    continue
+                mv = w.get(mouth)
+                if not isinstance(mv, dict):
+                    continue
+                ed["motion_sel"] = ("wormhole", (i, mouth))
+                if tool == "path" and "path" in mv:
+                    pth = mv["path"]
+                    pth["speed"] = round(max(5.0, min(300.0,
+                                                       pth["speed"]
+                                                       + direction * 5)),
+                                         1)
+                    self.ed_dirty = True
+                    return
+                if tool == "orbit" and "orbit" in mv:
+                    orb = mv["orbit"]
+                    if shift:
+                        speed = orb["speed"] + direction * 0.05
+                        speed = max(-1.5, min(1.5, speed))
+                        if abs(speed) < 0.025:
+                            speed = 0.05 if direction > 0 else -0.05
+                        orb["speed"] = round(speed, 2)
+                    else:
+                        orb["radius"] = round(max(30.0, min(380.0,
+                                                             orb["radius"]
+                                                             + direction
+                                                             * 5)), 1)
+                        self._ed_sync_mover_orbit_pos(mv)
+                    self.ed_dirty = True
+                    return
+                if tool == "pulse" and "pulse" in mv:
+                    self._ed_wheel_pulse(mv["pulse"], direction, shift)
+                    self.ed_dirty = True
+                    return
             return
         if self.ed_tool.get() == "path" and "path" in target:
             pth = target["path"]
@@ -4865,6 +8264,22 @@ class OrbitalGame:
                 self._ed_sync_orbit_pos(target)
             self.ed_dirty = True
             return
+        if self.ed_tool.get() == "pulse" and "pulse" in target:
+            pu = target["pulse"]
+            if shift:
+                # cycle length, 1..30 s; the on-time clamps to it
+                period = round(max(1.0, min(30.0,
+                                            pu["period"] + direction * 0.5)),
+                               1)
+                pu["period"] = period
+                pu["on"] = round(max(0.5, min(period, pu["on"])), 1)
+            else:
+                # on-time, 0.5 s .. the whole cycle
+                pu["on"] = round(max(0.5, min(pu["period"],
+                                              pu["on"] + direction * 0.5)),
+                                 1)
+            self.ed_dirty = True
+            return
         if target.get("shape"):
             # the wheel scales a custom shape about its center
             factor = 1.1 if direction > 0 else 1.0 / 1.1
@@ -4885,24 +8300,144 @@ class OrbitalGame:
         if ed is None:
             return
         sel_planet = ed["sel"] is not None \
-            and ed["sel"] < len(ed["planets"])
+            and ed["sel"][0] == "planet" \
+            and ed["sel"][1] < len(ed["planets"])
         self.ed_rename_btn.config(
             state="normal" if sel_planet else "disabled")
+        self.ed_undo_btn.config(
+            state="normal" if self._ed_undo else "disabled")
+        self.ed_redo_btn.config(
+            state="normal" if self._ed_redo else "disabled")
+        # the Save button shows the price when it creates a new
+        # level; editing a saved custom in place is free
+        is_new = ed.get("custom_idx") is None
+        save_txt = (f"Save (-{CREATE_LEVEL_COST} orbytes)"
+                    if is_new else "Save")
+        if self.ed_save_btn.cget("text") != save_txt:
+            self.ed_save_btn.config(text=save_txt)
+        self._ed_sync_speed_boxes()
+        self._ed_sync_pulse_box()
+        self.ed_core_order_var.set(bool(ed.get("core_order", False)))
         c = self.canvas
         X = self.X
+        # wall-clock time for the pulse blink: the editor has no
+        # animation clock, it redraws on every interaction, so the
+        # live blink comes from time.time() (inline
+        # (now + phase) % period < on at each pulsing object)
+        now = time.time()
         c.delete("all")
         for (sx, sy, sr, col) in self.stars_far:
             c.create_oval(X(sx - sr), X(sy - sr), X(sx + sr), X(sy + sr),
                           fill=col, outline="")
-        for w in ed["wormholes"]:
-            for (wx, wy) in ((w[0], w[1]), (w[2], w[3])):
+        for wi, w in enumerate(ed["wormholes"]):
+            ax, ay, bx, by = _wormhole_base(w)
+            for mouth, (wx, wy) in (("a", (ax, ay)), ("b", (bx, by))):
+                warp = COLORS["warp"]
+                mv = w.get(mouth) if isinstance(w, dict) else None
+                if isinstance(mv, dict) and mv.get("pulse"):
+                    pu = mv["pulse"]
+                    if (now + pu.get("phase", 0.0)) \
+                            % pu.get("period", 4.0) >= pu.get("on", 2.0):
+                        warp = _blend(warp, "#0b1020", 0.65)
                 c.create_oval(X(wx - 20), X(wy - 20), X(wx + 20),
-                              X(wy + 20), outline=COLORS["warp"], width=2)
+                              X(wy + 20), outline=warp, width=2)
                 c.create_oval(X(wx - 4), X(wy - 4), X(wx + 4), X(wy + 4),
-                              fill=COLORS["warp"], outline="")
-        for pts in ed["barriers"]:
+                              fill=warp, outline="")
+                if ed.get("orbit_wormhole") == (wi, mouth) \
+                        or ed.get("path_wormhole") == (wi, mouth):
+                    c.create_oval(X(wx - 30), X(wy - 30), X(wx + 30),
+                                  X(wy + 30), outline=COLORS["danger"],
+                                  width=2, dash=(3, 3))
+            if isinstance(w, dict):
+                for mouth, mv in (("a", w.get("a")), ("b", w.get("b"))):
+                    if not isinstance(mv, dict):
+                        continue
+                    mx, my = (ax, ay) if mouth == "a" else (bx, by)
+                    if mv.get("orbit"):
+                        orb = mv["orbit"]
+                        c.create_oval(X(orb["cx"] - orb["radius"]),
+                                      X(orb["cy"] - orb["radius"]),
+                                      X(orb["cx"] + orb["radius"]),
+                                      X(orb["cy"] + orb["radius"]),
+                                      outline=COLORS["dim"], width=1,
+                                      dash=(4, 4))
+                        c.create_oval(X(orb["cx"] - 3), X(orb["cy"] - 3),
+                                      X(orb["cx"] + 3), X(orb["cy"] + 3),
+                                      outline=COLORS["dim"], width=1)
+                        c.create_line(X(orb["cx"]), X(orb["cy"]),
+                                      X(mx), X(my), fill=COLORS["dim"],
+                                      dash=(2, 3))
+                    if mv.get("path"):
+                        pth = mv["path"]
+                        if len(pth["pts"]) >= 2:
+                            route = pth["pts"] + [pth["pts"][0]] \
+                                if pth.get("loop") else pth["pts"]
+                            c.create_line(*[X(v) for q in route for v in q],
+                                          fill=COLORS["dim"], width=1,
+                                          dash=(4, 4))
+                    # each moving / pulsing mouth gets its own label
+                    parts = _ed_motion_parts(mv)
+                    if parts:
+                        c.create_text(X(mx), X(my + 34),
+                                      text=" - ".join(parts),
+                                      fill=COLORS["dim"],
+                                      font=("Consolas", self.FS(9)))
+        for i, b in enumerate(ed["barriers"]):
+            pts = _barrier_poly(b)
+            fill = BARRIER_FILL
+            if isinstance(b, dict) and b.get("pulse"):
+                pu = b["pulse"]
+                if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
+                        >= pu.get("on", 2.0):
+                    fill = _blend(fill, "#0b1020", 0.65)
             c.create_polygon(*[X(v) for q in pts for v in q],
-                             fill=BARRIER_FILL, outline="")
+                             fill=fill, outline="")
+            if isinstance(b, dict):
+                if b.get("orbit"):
+                    orb = b["orbit"]
+                    c.create_oval(X(orb["cx"] - orb["radius"]),
+                                  X(orb["cy"] - orb["radius"]),
+                                  X(orb["cx"] + orb["radius"]),
+                                  X(orb["cy"] + orb["radius"]),
+                                  outline=COLORS["dim"], width=1,
+                                  dash=(4, 4))
+                    c.create_oval(X(orb["cx"] - 3), X(orb["cy"] - 3),
+                                  X(orb["cx"] + 3), X(orb["cy"] + 3),
+                                  outline=COLORS["dim"], width=1)
+                    bcx, bcy = barrier_centroid(pts)
+                    c.create_line(X(orb["cx"]), X(orb["cy"]),
+                                  X(bcx), X(bcy), fill=COLORS["dim"],
+                                  dash=(2, 3))
+                if b.get("path"):
+                    pth = b["path"]
+                    if len(pth["pts"]) >= 2:
+                        route = pth["pts"] + [pth["pts"][0]] \
+                            if pth.get("loop") else pth["pts"]
+                        c.create_line(*[X(v) for q in route for v in q],
+                                      fill=COLORS["dim"], width=1,
+                                      dash=(4, 4))
+                    for (qx, qy) in pth["pts"]:
+                        c.create_oval(X(qx - 3), X(qy - 3), X(qx + 3),
+                                      X(qy + 3), outline=COLORS["dim"],
+                                      width=1)
+                if b.get("pulse"):
+                    pu = b["pulse"]
+                    c.create_text(X(barrier_centroid(pts)[0]),
+                                  X(max(q[1] for q in pts) + 14),
+                                  text=(f'PULSE {pu["period"]:g}/'
+                                        f'{pu["on"]:g}s'),
+                                  fill=COLORS["dim"],
+                                  font=("Consolas", self.FS(9)))
+            # the armed outline is not motion: a plain polygon being
+            # armed for an orbit or a path gets it too
+            if ed.get("orbit_barrier") == i \
+                    or ed.get("path_barrier") == i:
+                xs = [q[0] for q in pts]
+                ys = [q[1] for q in pts]
+                c.create_rectangle(X(min(xs) - 10), X(min(ys) - 10),
+                                   X(max(xs) + 10), X(max(ys) + 10),
+                                   outline=COLORS["danger"], width=2,
+                                   dash=(3, 3))
         # in-progress barrier rectangle / polygon (dashed, red for a
         # wall, orange for the cutter)
         for rkey, ckey, pkey, col in (
@@ -4939,36 +8474,38 @@ class OrbitalGame:
                               X(qy + 3), outline="#4ade80", width=1)
         # the pad and the dock move too: draw their orbit circles and
         # patrol routes, and ring the armed one
-        for key, rad in (("start", 16), ("target", DOCK_RADIUS)):
-            mv = ed[key]
-            mx, my = mover_xy(mv)
-            if mv.get("orbit"):
-                orb = mv["orbit"]
-                c.create_oval(X(orb["cx"] - orb["radius"]),
-                              X(orb["cy"] - orb["radius"]),
-                              X(orb["cx"] + orb["radius"]),
-                              X(orb["cy"] + orb["radius"]),
-                              outline=COLORS["dim"], width=1, dash=(4, 4))
-                c.create_oval(X(orb["cx"] - 3), X(orb["cy"] - 3),
-                              X(orb["cx"] + 3), X(orb["cy"] + 3),
-                              outline=COLORS["dim"], width=1)
-                c.create_line(X(orb["cx"]), X(orb["cy"]), X(mx), X(my),
-                              fill=COLORS["dim"], dash=(2, 3))
-            if mv.get("path"):
-                pts = mv["path"]["pts"]
-                if len(pts) >= 2:
-                    route = pts + [pts[0]] if mv["path"].get("loop") \
-                        else pts
-                    c.create_line(*[X(v) for q in route for v in q],
-                                  fill=COLORS["dim"], width=1, dash=(4, 4))
-                for (qx, qy) in pts:
-                    c.create_oval(X(qx - 3), X(qy - 3), X(qx + 3),
-                                  X(qy + 3), outline=COLORS["dim"], width=1)
-            if ed.get("orbit_mover") == key or ed.get("path_mover") == key:
-                c.create_oval(X(mx - rad - 10), X(my - rad - 10),
-                              X(mx + rad + 10), X(my + rad + 10),
-                              outline=COLORS["danger"], width=2,
-                              dash=(3, 3))
+        for key, lst, rad in (("start", ed["starts"], 16),
+                              ("target", ed["targets"], DOCK_RADIUS)):
+            for mi, mv in enumerate(lst):
+                mx, my = mover_xy(mv)
+                if mv.get("orbit"):
+                    orb = mv["orbit"]
+                    c.create_oval(X(orb["cx"] - orb["radius"]),
+                                  X(orb["cy"] - orb["radius"]),
+                                  X(orb["cx"] + orb["radius"]),
+                                  X(orb["cy"] + orb["radius"]),
+                                  outline=COLORS["dim"], width=1, dash=(4, 4))
+                    c.create_oval(X(orb["cx"] - 3), X(orb["cy"] - 3),
+                                  X(orb["cx"] + 3), X(orb["cy"] + 3),
+                                  outline=COLORS["dim"], width=1)
+                    c.create_line(X(orb["cx"]), X(orb["cy"]), X(mx), X(my),
+                                  fill=COLORS["dim"], dash=(2, 3))
+                if mv.get("path"):
+                    pts = mv["path"]["pts"]
+                    if len(pts) >= 2:
+                        route = pts + [pts[0]] if mv["path"].get("loop") \
+                            else pts
+                        c.create_line(*[X(v) for q in route for v in q],
+                                      fill=COLORS["dim"], width=1, dash=(4, 4))
+                    for (qx, qy) in pts:
+                        c.create_oval(X(qx - 3), X(qy - 3), X(qx + 3),
+                                      X(qy + 3), outline=COLORS["dim"], width=1)
+                if ed.get("orbit_mover") == (key, mi) \
+                        or ed.get("path_mover") == (key, mi):
+                    c.create_oval(X(mx - rad - 10), X(my - rad - 10),
+                                  X(mx + rad + 10), X(my + rad + 10),
+                                  outline=COLORS["danger"], width=2,
+                                  dash=(3, 3))
         for i, p in enumerate(ed["planets"]):
             orb = p.get("orbit")
             if orb:
@@ -5005,7 +8542,7 @@ class OrbitalGame:
                               dash=(3, 3))
         for i, p in enumerate(ed["planets"]):
             r = p["r"]
-            if ed["sel"] == i:
+            if ed["sel"] == ("planet", i):
                 c.create_oval(X(p["x"] - r - 6), X(p["y"] - r - 6),
                               X(p["x"] + r + 6), X(p["y"] + r + 6),
                               outline=COLORS["probe"], width=1, dash=(3, 3))
@@ -5042,31 +8579,175 @@ class OrbitalGame:
             if p.get("orbit"):
                 label += (f' - orbit {p["orbit"]["radius"]:.0f}'
                           f' speed {p["orbit"]["speed"]:+.2f}')
+            if p.get("pulse"):
+                label += (f' - PULSE {p["pulse"]["period"]:g}/'
+                          f'{p["pulse"]["on"]:g}s')
             c.create_text(X(p["x"]), X(p["y"] + r + 14),
                           text=label, fill=COLORS["dim"],
                           font=("Consolas", self.FS(9)))
-        sx, sy = mover_xy(ed["start"])
-        tx, ty = mover_xy(ed["target"])
-        c.create_oval(X(sx - 12), X(sy - 12), X(sx + 12), X(sy + 12),
-                      outline=COLORS["dim"], width=2)
-        c.create_text(X(sx), X(sy + 24), text="PAD", fill=COLORS["dim"],
-                      font=("Consolas", self.FS(9)))
-        c.create_oval(X(tx - DOCK_RADIUS), X(ty - DOCK_RADIUS),
-                      X(tx + DOCK_RADIUS), X(ty + DOCK_RADIUS),
-                      outline=COLORS["station"], width=3)
-        c.create_oval(X(tx - 5), X(ty - 5), X(tx + 5), X(ty + 5),
-                      fill=COLORS["station"], outline="")
-        c.create_text(X(tx), X(ty + DOCK_RADIUS + 14), text="DOCK",
-                      fill=COLORS["station"], font=("Consolas", self.FS(9)))
-        for (cx, cy) in ed["cores"]:
+        for si, st in enumerate(ed["starts"]):
+            sx, sy = mover_xy(st)
+            pad_col = COLORS["dim"]
+            if st.get("pulse"):
+                pu = st["pulse"]
+                if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
+                        >= pu.get("on", 2.0):
+                    pad_col = _blend(pad_col, "#0b1020", 0.65)
+            c.create_oval(X(sx - 12), X(sy - 12), X(sx + 12), X(sy + 12),
+                          outline=pad_col, width=2)
+            label = "PAD" if len(ed["starts"]) == 1 else f"PAD {si + 1}"
+            parts = _ed_motion_parts(st)
+            if parts:
+                label += " - " + " - ".join(parts)
+            c.create_text(X(sx), X(sy + 24),
+                          text=label,
+                          fill=COLORS["dim"],
+                          font=("Consolas", self.FS(9)))
+        for ti, tg in enumerate(ed["targets"]):
+            tx, ty = mover_xy(tg)
+            dock_col = COLORS["station"]
+            if tg.get("pulse"):
+                pu = tg["pulse"]
+                if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
+                        >= pu.get("on", 2.0):
+                    dock_col = _blend(dock_col, "#0b1020", 0.65)
+            c.create_oval(X(tx - DOCK_RADIUS), X(ty - DOCK_RADIUS),
+                          X(tx + DOCK_RADIUS), X(ty + DOCK_RADIUS),
+                          outline=dock_col, width=3)
+            c.create_oval(X(tx - 5), X(ty - 5), X(tx + 5), X(ty + 5),
+                          fill=dock_col, outline="")
+            label = "DOCK" if len(ed["targets"]) == 1 \
+                else f"DOCK {ti + 1}"
+            parts = _ed_motion_parts(tg)
+            if parts:
+                label += " - " + " - ".join(parts)
+            c.create_text(X(tx), X(ty + DOCK_RADIUS + 14),
+                          text=label,
+                          fill=COLORS["station"],
+                          font=("Consolas", self.FS(9)))
+        # cores and fuel can move too: draw their orbit circles and
+        # patrol routes, and ring the armed one
+        for kind, entries, orad in (("core", ed["cores"], 8),
+                                    ("fuel", ed["fuel"], 8)):
+            for i, entry in enumerate(entries):
+                ex, ey = _pickup_pos(entry, 0.0)
+                if not isinstance(entry, dict):
+                    # a plain pickup has no motion to draw - but it
+                    # can still be armed for an orbit or a path
+                    if ed.get("orbit_" + kind) == i \
+                            or ed.get("path_" + kind) == i:
+                        c.create_oval(X(ex - orad - 10), X(ey - orad - 10),
+                                      X(ex + orad + 10), X(ey + orad + 10),
+                                      outline=COLORS["danger"], width=2,
+                                      dash=(3, 3))
+                    continue
+                if entry.get("orbit"):
+                    orb = entry["orbit"]
+                    c.create_oval(X(orb["cx"] - orb["radius"]),
+                                  X(orb["cy"] - orb["radius"]),
+                                  X(orb["cx"] + orb["radius"]),
+                                  X(orb["cy"] + orb["radius"]),
+                                  outline=COLORS["dim"], width=1,
+                                  dash=(4, 4))
+                    c.create_oval(X(orb["cx"] - 3), X(orb["cy"] - 3),
+                                  X(orb["cx"] + 3), X(orb["cy"] + 3),
+                                  outline=COLORS["dim"], width=1)
+                    c.create_line(X(orb["cx"]), X(orb["cy"]), X(ex),
+                                  X(ey), fill=COLORS["dim"], dash=(2, 3))
+                if entry.get("path"):
+                    pts = entry["path"]["pts"]
+                    if len(pts) >= 2:
+                        route = pts + [pts[0]] \
+                            if entry["path"].get("loop") else pts
+                        c.create_line(*[X(v) for q in route for v in q],
+                                      fill=COLORS["dim"], width=1,
+                                      dash=(4, 4))
+                    for (qx, qy) in pts:
+                        c.create_oval(X(qx - 3), X(qy - 3), X(qx + 3),
+                                      X(qy + 3), outline=COLORS["dim"],
+                                      width=1)
+                if ed.get("orbit_" + kind) == i \
+                        or ed.get("path_" + kind) == i:
+                    c.create_oval(X(ex - orad - 10), X(ey - orad - 10),
+                                  X(ex + orad + 10), X(ey + orad + 10),
+                                  outline=COLORS["danger"], width=2,
+                                  dash=(3, 3))
+        for i, entry in enumerate(ed["cores"]):
+            cx, cy = _pickup_pos(entry, 0.0)
+            core_col = COLORS["core"]
+            if isinstance(entry, dict) and entry.get("pulse"):
+                pu = entry["pulse"]
+                if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
+                        >= pu.get("on", 2.0):
+                    core_col = _blend(core_col, "#0b1020", 0.65)
             c.create_polygon(X(cx), X(cy - 8), X(cx + 6), X(cy), X(cx),
                              X(cy + 8), X(cx - 6), X(cy),
-                             fill=COLORS["core"], outline="")
-        for (fx, fy) in ed["fuel"]:
+                             fill=core_col, outline="")
+            if ed.get("core_order"):
+                c.create_text(X(cx), X(cy), text=str(i + 1),
+                              fill="#0b1020",
+                              font=("Consolas", self.FS(8), "bold"))
+            parts = _ed_motion_parts(entry)
+            if parts:
+                c.create_text(X(cx), X(cy + 22), text=" - ".join(parts),
+                              fill=COLORS["dim"],
+                              font=("Consolas", self.FS(9)))
+        for entry in ed["fuel"]:
+            fx, fy = _pickup_pos(entry, 0.0)
+            fuel_col = "#ff9a3c"
+            if isinstance(entry, dict) and entry.get("pulse"):
+                pu = entry["pulse"]
+                if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
+                        >= pu.get("on", 2.0):
+                    fuel_col = _blend(fuel_col, "#0b1020", 0.65)
             c.create_rectangle(X(fx - 8), X(fy - 8), X(fx + 8), X(fy + 8),
-                               outline="#ff9a3c", width=2)
+                               outline=fuel_col, width=2)
             c.create_rectangle(X(fx - 3), X(fy - 3), X(fx + 3), X(fy + 3),
-                               fill="#ff9a3c", outline="")
+                               fill=fuel_col, outline="")
+            parts = _ed_motion_parts(entry)
+            if parts:
+                c.create_text(X(fx), X(fy + 22), text=" - ".join(parts),
+                              fill=COLORS["dim"],
+                              font=("Consolas", self.FS(9)))
+        # selection ring for whatever the Select tool picked (planets
+        # get theirs in the planet loop above)
+        sel = ed["sel"]
+        if sel is not None:
+            kind, sidx = sel
+            if kind == "start" and sidx < len(ed["starts"]):
+                mx, my = mover_xy(ed["starts"][sidx])
+                c.create_oval(X(mx - 26), X(my - 26), X(mx + 26),
+                              X(my + 26), outline=COLORS["probe"],
+                              width=1, dash=(3, 3))
+            elif kind == "target" and sidx < len(ed["targets"]):
+                mx, my = mover_xy(ed["targets"][sidx])
+                c.create_oval(X(mx - DOCK_RADIUS - 6),
+                              X(my - DOCK_RADIUS - 6),
+                              X(mx + DOCK_RADIUS + 6),
+                              X(my + DOCK_RADIUS + 6),
+                              outline=COLORS["probe"], width=1,
+                              dash=(3, 3))
+            elif kind == "core" and sidx < len(ed["cores"]):
+                cx, cy = _pickup_pos(ed["cores"][sidx], 0.0)
+                c.create_oval(X(cx - 14), X(cy - 14), X(cx + 14),
+                              X(cy + 14), outline=COLORS["probe"],
+                              width=1, dash=(3, 3))
+            elif kind == "fuel" and sidx < len(ed["fuel"]):
+                fx, fy = _pickup_pos(ed["fuel"][sidx], 0.0)
+                c.create_oval(X(fx - 14), X(fy - 14), X(fx + 14),
+                              X(fy + 14), outline=COLORS["probe"],
+                              width=1, dash=(3, 3))
+            elif kind == "wormhole" and sidx < len(ed["wormholes"]):
+                ax, ay, bx, by = _wormhole_base(ed["wormholes"][sidx])
+                for (wx, wy) in ((ax, ay), (bx, by)):
+                    c.create_oval(X(wx - 26), X(wy - 26), X(wx + 26),
+                                  X(wy + 26), outline=COLORS["probe"],
+                                  width=1, dash=(3, 3))
+            elif kind == "barrier" and sidx < len(ed["barriers"]):
+                pts = _barrier_poly(ed["barriers"][sidx])
+                c.create_polygon(*[X(v) for q in pts for v in q],
+                                 outline=COLORS["probe"], width=2,
+                                 dash=(4, 3), fill="")
 
 
 # ----------------------------------------------------------------------
@@ -5079,34 +8760,53 @@ class OrbitalGame:
 # it is always beatable.
 # ----------------------------------------------------------------------
 def _dense_flight(specs, start, vx, vy, target, cores=(), seconds=14.0,
-                  wormholes=(), barriers=()):
+                  wormholes=(), barriers=(), core_order=False, t0=0.0,
+                  target_pulse=None):
     """Simulate one launch exactly the way the game flies it: planets
     are snapshotted at the flight time of each step (so orbiting and
     patrolling planets move), and wormholes teleport with the game's
-    cooldown. Static levels keep the cheap single snapshot."""
+    cooldown. Static levels keep the cheap single snapshot. Cores may
+    move too (orbit/path entries): they are evaluated at each step's
+    clock, starting at t0."""
     x, y = float(start[0]), float(start[1])
-    moving = any(sp.get("orbit") or sp.get("path") for sp in specs)
-    planets = planet_snapshot(specs, 0.0)
+    moving = any(sp.get("orbit") or sp.get("path") or sp.get("pulse")
+                 for sp in specs)
+    moving_b = any(_barrier_moves(b) for b in barriers)
+    moving_wh = any(_wormhole_moves(w) for w in wormholes)
+    core_specs = [normalize_mover(c) for c in cores]
+    planets = planet_snapshot(specs, t0)
     pts = [(x, y)]
     got = [False] * len(cores)
     cd = 0.0
     last_pair = -1
-    for i in range(int(seconds / PHYS_DT)):
+    for step in range(int(seconds / PHYS_DT)):
+        t = t0 + (step + 1) * PHYS_DT
         if moving:
-            planets = planet_snapshot(specs, (i + 1) * PHYS_DT)
+            planets = planet_snapshot(specs, t)
         x, y, vx, vy = step_physics(x, y, vx, vy, planets, PHYS_DT)
         cd = max(0.0, cd - PHYS_DT)
         if wormholes:
+            wh = wormholes_at(wormholes, t)
             x, y, warped, k = wormhole_step(
-                x, y, wormholes, skip=last_pair if cd > 0.0 else -1)
+                x, y, wh, skip=last_pair if cd > 0.0 else -1,
+                entries=wormholes, t=t)
             if warped:
                 cd = WORMHOLE_COOLDOWN
                 last_pair = k
         pts.append((x, y))
-        for i, (cx, cy) in enumerate(cores):
-            if not got[i] and (x - cx) ** 2 + (y - cy) ** 2 <= CORE_RADIUS ** 2:
-                got[i] = True
-        outcome = check_hit(x, y, planets, target, barriers)
+        for j, sp in enumerate(core_specs):
+            if not got[j] and pulse_on(sp.get("pulse"), t) \
+                    and (not core_order or j == sum(got)):
+                cx, cy = mover_at(sp, t)
+                if (x - cx) ** 2 + (y - cy) ** 2 <= CORE_RADIUS ** 2:
+                    got[j] = True
+        outcome = check_hit(x, y, planets, target,
+                            barriers_at(barriers, t) if barriers else (),
+                            dock_pulses=[target_pulse],
+                            barrier_pulses=[
+                                b.get("pulse") if isinstance(b, dict)
+                                else None for b in barriers],
+                            t=t)
         if outcome:
             return outcome, pts, got
         if x < -350 or x > WIDTH + 350 or y < -350 or y > HEIGHT + 350:
@@ -5120,9 +8820,10 @@ def _dense_flight(specs, start, vx, vy, target, cores=(), seconds=14.0,
 def _near_wormhole(x, y, wormholes, dist=40.0):
     """True when (x, y) sits within dist of any wormhole mouth: the
     warp (17 px) would swallow the ship before it could reach a
-    core (19 px) placed there."""
+    core (19 px) placed there. Moving pairs are checked at their
+    stored (t=0) mouths."""
     return any(math.hypot(x - mx, y - my) < dist
-               for (ax, ay, bx, by) in wormholes
+               for (ax, ay, bx, by) in wormholes_at(wormholes, 0.0)
                for (mx, my) in ((ax, ay), (bx, by)))
 
 
@@ -5286,6 +8987,125 @@ def _random_features(rng, specs, planets, start):
     return wormholes
 
 
+def _small_orbit(rng, cx, cy, rmin=15, rmax=35):
+    """A small orbit dict for a pickup anchored at (cx, cy): its
+    t=0 position is the anchor, and the whole circle stays in the
+    field. Returns None when no fitting orbit exists."""
+    for _try in range(6):
+        radius = rng.uniform(rmin, rmax)
+        if rng.random() < 0.5:
+            ccx, phase = cx - radius, 0.0
+        else:
+            ccx, phase = cx + radius, math.pi
+        if ccx - radius < 34 or ccx + radius > WIDTH - 34:
+            continue
+        if cy - radius < 34 or cy + radius > HEIGHT - 34:
+            continue
+        speed = rng.uniform(0.25, 0.45) * rng.choice([-1, 1])
+        return {"cx": round(ccx), "cy": round(cy),
+                "radius": round(radius, 1),
+                "speed": round(speed, 3), "phase": round(phase, 3)}
+    return None
+
+
+def _add_core_motion(rng, anchor):
+    """Give one placed core an orbit or a short patrol path around
+    where it sits. The stored x/y is the anchor, so the core starts
+    on the verified line and swings around it."""
+    cx, cy = anchor
+    if rng.random() < 0.5:
+        orb = _small_orbit(rng, cx, cy, 20, 35)
+        if orb is not None:
+            return {"x": round(cx), "y": round(cy), "orbit": orb}
+    dx = rng.uniform(25, 40) * rng.choice([-1, 1])
+    dy = rng.uniform(-20, 20)
+    px = min(max(cx + dx, 34), WIDTH - 34)
+    py = min(max(cy + dy, 34), HEIGHT - 34)
+    return {"x": round(cx), "y": round(cy),
+            "path": {"pts": [[round(cx), round(cy)],
+                             [round(px), round(py)]],
+                     "speed": round(rng.uniform(25, 45), 1),
+                     "phase": 0.0}}
+
+
+def _place_random_fuel(rng, specs, start, station, cores, wormholes,
+                       lvx, lvy):
+    """A fuel canister on the verified line's route, maybe with a
+    small orbit. It is a bonus, so it needs a fair spot (in the
+    field, clear of planets, cores and wormhole mouths), not a
+    re-flight. Returns the entry, or None when no spot fits."""
+    outcome, pts, _g = _dense_flight(specs, start, lvx, lvy, station,
+                                     seconds=12.0, wormholes=wormholes)
+    if outcome != "dock":
+        return None
+    total = len(pts)
+    for _try in range(12):
+        fx, fy = pts[int(total * rng.uniform(0.25, 0.75))]
+        fx, fy = round(fx), round(fy)
+        if not (34 <= fx <= WIDTH - 34 and 34 <= fy <= HEIGHT - 34):
+            continue
+        if any(math.hypot(fx - _pickup_pos(c, 0.0)[0],
+                          fy - _pickup_pos(c, 0.0)[1]) < 40
+               for c in cores):
+            continue
+        if any(math.hypot(fx - sp["x"], fy - sp["y"]) < sp["r"] + 26
+               for sp in specs):
+            continue
+        if _near_wormhole(fx, fy, wormholes):
+            continue
+        if rng.random() < 0.5:
+            orb = _small_orbit(rng, fx, fy, 12, 25)
+            if orb is not None:
+                return {"x": fx, "y": fy, "orbit": orb}
+        return (fx, fy)
+    return None
+
+
+def _random_pickups(rng, specs, start, station, cores, lvx, lvy,
+                    wormholes):
+    """Maybe give one core an orbit/path and maybe add a fuel
+    canister to a verified random level. A moving core is kept only
+    when the verified line still collects it (re-flown here); fuel
+    is a bonus, so it needs only a fair spot."""
+    out_cores = list(cores)
+    fuel = []
+    if out_cores and rng.random() < 0.4:
+        idx = rng.randrange(len(out_cores))
+        anchor = out_cores[idx]
+        for _try in range(3):
+            moved = _add_core_motion(rng, anchor)
+            trial = list(out_cores)
+            trial[idx] = moved
+            outcome, _p, got = _dense_flight(
+                specs, start, lvx, lvy, station, cores=trial,
+                seconds=12.0, wormholes=wormholes)
+            if outcome == "dock" and all(got):
+                out_cores = trial
+                break
+    if rng.random() < 0.4:
+        placed = _place_random_fuel(rng, specs, start, station,
+                                    out_cores, wormholes, lvx, lvy)
+        if placed is not None:
+            fuel = [placed]
+    return out_cores, fuel
+
+
+def _fallback_core_ok(x, y, planets, wormholes, placed=()):
+    """Fallback-core fairness: in bounds, clear of wormhole
+    mouths, >= r+26 from every planet (the same planet-distance
+    rule _cores_on_detour enforces), and clear of cores already
+    placed."""
+    if not (34 <= x <= WIDTH - 34 and 34 <= y <= HEIGHT - 34):
+        return False
+    if _near_wormhole(x, y, wormholes):
+        return False
+    if any(math.hypot(x - px, py - py) < r + 26
+           for (px, py, r) in planets):
+        return False
+    return all(math.hypot(x - qx, y - qy) >= 25
+               for (qx, qy) in placed)
+
+
 def generate_random_level():
     seed = random.randrange(100000)
     rng = random.Random(seed)
@@ -5317,6 +9137,13 @@ def generate_random_level():
                   "label": f"R{i + 1}"}
                  for i, (px, py, r) in enumerate(planets)]
         wormholes = _random_features(rng, specs, planets, start)
+        # Planet positions at t=0: _random_features may have
+        # given a planet an orbit/path, which moves it off the
+        # (px, py) in the `planets` tuples. Core checks must use
+        # where the planets actually are, or cores land inside
+        # a crash zone.
+        planets_t0 = [(q[0], q[1], q[2])
+                      for q in planet_snapshot(specs, 0.0)]
         base = math.atan2(300 - start[1], 480 - start[0])
         ang = base + rng.uniform(-0.55, 0.55)
         power = rng.uniform(95, 205)
@@ -5365,7 +9192,7 @@ def generate_random_level():
                 for shift in (0.0, -0.07, 0.07):
                     fset = [min(max(fr + shift, 0.08), 0.92)
                             for fr in fracs]
-                    placed = _cores_on_detour(pts_b, planets, start,
+                    placed = _cores_on_detour(pts_b, planets_t0, start,
                                               station, pts, fset,
                                               wormholes=wormholes)
                     if placed is not None:
@@ -5378,6 +9205,8 @@ def generate_random_level():
                     seconds=12.0, wormholes=wormholes)
                 if outcome_c == "dock" and all(got_c):
                     cores = placed
+                    line_vx = math.cos(ang_b) * pow_b
+                    line_vy = math.sin(ang_b) * pow_b
                     break
         if cores is None:
             if budget[0] > 150:
@@ -5386,12 +9215,30 @@ def generate_random_level():
             cores = []
             in_bounds = True
             for frac in fracs:
-                cx, cy = pts[int(si * frac)]
-                if not (34 <= cx <= WIDTH - 34
-                        and 34 <= cy <= HEIGHT - 34):
-                    in_bounds = False
-                if _near_wormhole(cx, cy, wormholes):
-                    in_bounds = False
+                j0 = int(si * frac)
+                cx, cy = pts[j0]
+                if not _fallback_core_ok(cx, cy, planets_t0,
+                                         wormholes, cores):
+                    # nudge along the verified flight path to
+                    # the nearest point that is clear of the
+                    # planets (the same r+26 rule the detour
+                    # path enforces); the core stays on the
+                    # line, so it stays collectable
+                    moved = False
+                    for dj in range(1, 150):
+                        for j in (j0 + dj, j0 - dj):
+                            if 0 <= j < si:
+                                nx, ny = pts[j]
+                                if _fallback_core_ok(
+                                        nx, ny, planets_t0,
+                                        wormholes, cores):
+                                    cx, cy = nx, ny
+                                    moved = True
+                                    break
+                        if moved:
+                            break
+                    if not moved:
+                        in_bounds = False
                 cores.append((round(cx), round(cy)))
             if not in_bounds:
                 if time.time() > deadline:
@@ -5405,6 +9252,14 @@ def generate_random_level():
                 if time.time() > deadline:
                     break
                 continue
+            line_vx, line_vy = vx, vy
+        # the line that verified the cores: one core may start
+        # moving around its spot, and a fuel canister may join it -
+        # a moving core is kept only if the same line still
+        # collects it
+        cores, fuel = _random_pickups(rng, specs, start, station,
+                                      cores, line_vx, line_vy,
+                                      wormholes)
         # Bigger fields earn more burns: 2-3 planets keep the classic
         # 3 burns, then the budget matches the planet count.
         max_burns = max(3, len(planets))
@@ -5418,6 +9273,8 @@ def generate_random_level():
                  "cores": cores}
         if wormholes:
             level["wormholes"] = wormholes
+        if fuel:
+            level["fuel"] = fuel
         return level
     lv = dict(LEVELS[0])   # fallback: a renamed First Light
     lv["name"] = f"Random #{seed}"

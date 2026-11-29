@@ -1,7 +1,7 @@
 # Orbital — gravity slingshot puzzles (Python edition)
 
 A standalone Python program: slingshot a probe around planets and dock
-with the station in as few burns as possible. **50 missions** — the
+with the station in as few burns as possible. **60 missions** — the
 original 8 (First Light, Twin Pull, The Gate, Heavy Heart, S-Curve,
 The Well, Crossfire, Homecoming), 8 more built for this edition (The
 Loop, Thread the Needle, Long Haul, Slalom, Twin Suns, Low Orbit,
@@ -14,7 +14,11 @@ introduce custom-shaped planets (Shards, The Diamond, Hex Field, The
 Wedge, Shard Storm), 5 that introduce shaped repulsor planets (Push
 Triangle, Diamond Push, Pentagon Gate, Repulsor Patrol, The Star),
 and 5 that introduce moving start pads and docks (Moving Dock,
-Moving Pad, Both Moving, Patrol Dock, The Finale). Every mission's
+Moving Pad, Both Moving, Patrol Dock, The Finale), and 10 more
+  (Blink, Strobe Field, Pulse Gate, The Metronome, Blackout, One Two
+  Three, The Queue, Follow the Leader, Checkpoint Run, Grand Tour) —
+  5 that introduce pulsing planets, whose gravity blinks on and off,
+  and 5 with numbered cores that must be collected in order. Every mission's
 cores sit on a verified winning line, so a 3-star run can always
 collect them all. **No installs needed** — standard library only
 (tkinter).
@@ -74,11 +78,16 @@ orbytes and probe colors, your achievements, and your settings.)
   you want it gone. The **Ghosts** checkbox turns ghost recording and
   display off (saved ghosts are kept, so they come back when you turn
   it on again). The header tracks your campaign totals (stars and
-  cores across all 50 missions).
-- Winning campaign missions earns **orbytes** — 10 per win, replays
-  included. Spend them in **Rewards** on new probe colors (red,
+  cores across all 60 missions).
+- Winning campaign missions earns **orbytes** — more stars and later
+  missions pay more (2 to 12 per win), replays included. Missions
+  36-45, 53, and 57 are **Introduction** missions and pay half
+  orbytes. Creating a new custom level costs **200 orbytes**,
+  deleting one refunds **100 orbytes**, and importing a shared level
+  costs **200 orbytes** — editing a saved level in place is free.
+  Spend them in **Rewards** on new probe colors (red,
   orange, yellow, green, blue, purple, light, and dark, 100 orbytes
-  each). **Achievements** track the big ones: beating a mission under
+  each), trail colors (50 orbytes each), and particle colors (25 orbytes each). **Achievements** track the big ones: beating a mission under
   par, three flybys in one run, sweeping a chapter 3-star, and
   completing the whole campaign. The fastest docked time on each
   mission is saved as its **best time** and shown in the header and
@@ -88,7 +97,8 @@ orbytes and probe colors, your achievements, and your settings.)
   and scatters the cores off that path — collecting them all takes a
   deliberate detour. Missions roll 2 to 5 planets and 2 to 5 cores,
   and a planet can be a repulsor, orbit, or patrol a path (sometimes
-  a loop); some missions add a wormhole pair. The finished mission is
+  a loop); some missions add a wormhole pair, and cores and fuel
+  canisters can move on orbits or short paths too. The finished mission is
   verified beatable before it is shown. Random missions are one-off
   challenges: winning one shows your stars on the win screen, but
   nothing is saved for it, so it can never hand its results to
@@ -100,7 +110,9 @@ orbytes and probe colors, your achievements, and your settings.)
   from your own levels: **My levels** has a **New level** button, or
   open a saved level and press **Editor** — it stays greyed out on the
   default missions. Open one of your saved levels and
-  press **Delete level** to remove just that one (it asks first).
+  press **Delete level (+100 orbytes)** to remove just that one (it
+  asks first, and you get 100 orbytes back). Creating a new level
+  costs 200 orbytes — the **Save (-200 orbytes)** button shows it.
   The **Orbit** tool makes planets move: click a planet, then click
   where its orbit center goes; with the Orbit tool selected, the
   mouse wheel changes the orbit's size and Shift+wheel its speed.
@@ -131,7 +143,12 @@ orbytes and probe colors, your achievements, and your settings.)
   planet to select it, then press **Rename** (or double-click the
   planet) to rename it — the name is what the play field shows under
   the planet, and it travels with the level when you save, playtest,
-  or share it. The **Description** field under the toolbar sets the
+  or share it. Ctrl+Z undoes the last editor change, Ctrl+Y redoes it.
+  The Orbit and Path tools also work on barriers, cores, and fuel
+  canisters, so walls and pickups can move too. The **Orbit spd** and
+  **Path spd** boxes set the speed of whatever is selected, and the
+  **Time** field sets a per-level flight limit (10-60 seconds,
+  default 25), like Par and Burns. The **Description** field under the toolbar sets the
   mission's subtitle — the line shown under the mission name — so a
   level you share can carry a note from whoever made it.
 - **My levels** lists all your saved custom levels with their stars,
@@ -140,11 +157,17 @@ orbytes and probe colors, your achievements, and your settings.)
   default mission has been docked at least once. It also has **Save to file** and **Load
   from file**: a level can be saved as a `.orbital` file (or a plain
   `.json` level file) and loaded back from disk, instead of passing a
-  code around.
+  code around. The **Levels** button opens a grid of every mission
+  with its stars, so you can jump straight to any unlocked mission.
+  **Stats** shows your lifetime totals (flights, wins, crashes, cores,
+  burns, orbytes earned and spent), and **Backup save** copies your
+  save into a `backups` folder next to the game. Pop-up windows
+  (Levels, Stats, My levels, Rewards, Share, Paste) are modal — they
+  stay on top until you close them.
 - **Share level** turns the open mission (or the one you're building
   in the editor) into a short text code on your clipboard. Send it to
   anyone who has Orbital; they press **Paste level**, paste the code,
-  and the mission is saved into their game. Paste level remembers the
+  and the mission is saved into their game for 200 orbytes. Paste level remembers the
   last 8 codes you imported — double-click one to load it again.
 - The **Window 1× / 1.25× / 1.5×** buttons scale the whole window (the layout
   stays fixed at each size). The **Text 1× / 1.25× / 1.5×** buttons scale
@@ -163,7 +186,7 @@ orbytes and probe colors, your achievements, and your settings.)
   window loses focus, so the 25-second clock doesn't eat the run;
   **Grid** draws a faint coordinate grid on the field. All of them
   are remembered between launches.
-- Flights end after **25 seconds**.
+- Flights end after **25 seconds** (or the level's own time limit, when one is set).
 
 ## Make it yours
 
@@ -171,7 +194,7 @@ orbytes and probe colors, your achievements, and your settings.)
   strength, dock radius, flight timeout, gravity softening. Gravity
   scales with planet size: `mu = GRAV_K * radius^2` (GRAV_K = 450), so
   bigger planets always pull harder; enforced when a level loads.
-- `LEVELS`: the 50 mission layouts — planet positions, sizes, labels
+- `LEVELS`: the 60 mission layouts — planet positions, sizes, labels
   and colors (a planet can carry an `orbit` to make it move in a
   circle, a `path` to make it patrol a route, a `shape` to make it a
   polygon, or `repel` to make it push instead of pull), optional
