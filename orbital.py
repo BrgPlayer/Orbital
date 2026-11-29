@@ -84,7 +84,7 @@ SHAPE_MIN_AREA = 25.0            # px^2 - a smaller shape is a sliver
 # 3-star base per block of 10 missions: 2/3/5/7/9/12; 2 stars pay
 # half, 1 star a quarter (at least 1). Introduction missions
 # (lv["intro"]) pay half of the table. A full 3-star playthrough
-# pays 323 total. Replays pay the same table.
+# pays 303 total. Replays pay the same table.
 ORBYTES_BASE = (2, 3, 5, 7, 9, 12)
 # Lifetime counters shown on the Stats page, all ints >= 0.
 STAT_KEYS = ("flights", "wins", "crashes", "lost", "timeouts", "cores",
@@ -122,6 +122,16 @@ GRAV_K = 450.0                   # gravity scales with size: mu = GRAV_K * radiu
 # runs and their ghosts started mid-flight.
 TRAIL_MAX = 1500
 WORMHOLE_RADIUS = 17             # teleport trigger distance, px
+PAD_RADIUS = 12                  # start pad drawn radius, px
+# Resizable objects: an optional per-instance "r" on cores, fuel,
+# wormholes, docks and pads. Bounds for the editor wheel, the Size
+# box, and share-code validation.
+CORE_R_MIN, CORE_R_MAX = 5, 100
+FUEL_R_MIN, FUEL_R_MAX = 5, 100
+WORMHOLE_R_MIN, WORMHOLE_R_MAX = 5, 60
+DOCK_R_MIN, DOCK_R_MAX = 10, 100
+PAD_R_MIN, PAD_R_MAX = 5, 60
+PLANET_R_MIN, PLANET_R_MAX = 12, 100
 WORMHOLE_COOLDOWN = 0.6          # seconds before another teleport
 FLYBY_RANGE = 14.0               # surface distance that counts as a flyby
 SCALES = (1.0, 1.25, 1.5)        # window scale choices (fixed layout)
@@ -205,18 +215,18 @@ PARTICLE_SHADES = {
 # wormholes: (ax, ay, bx, by) pairs - fly into one end, exit the other.
 # ----------------------------------------------------------------------
 LEVELS = [
-    {"name": "First Light",
+    {"name": "First Light", "intro": True,
      "sub": "Bend around the planet and dock - don't fly straight through it.",
      "start": (90, 300), "target": (870, 300), "par": 1, "max_burns": 3,
      "planets": [(480, 300, 30, 405000, "#3a9ad9", "Kepler")],
      "cores": [(480, 165), (665, 235)]},
-    {"name": "Twin Pull",
+    {"name": "Twin Pull", "intro": True,
      "sub": "Two planets tug in turn. Ride the S-curve from low-left to high-right.",
      "start": (90, 470), "target": (870, 130), "par": 2, "max_burns": 4,
      "planets": [(335, 305, 24, 259200, "#e08a3c", "A"),
                  (625, 295, 24, 259200, "#3a9ad9", "B")],
      "cores": [(305, 406), (493, 297), (705, 195)]},
-    {"name": "The Gate",
+    {"name": "The Gate", "intro": True,
      "sub": "Thread between the twin planets. The gap is safe - the surfaces aren't.",
      "start": (80, 300), "target": (880, 300), "par": 1, "max_burns": 3,
      "planets": [(480, 172, 26, 304200, "#c65b7a", "North"),
@@ -227,19 +237,19 @@ LEVELS = [
      "start": (90, 115), "target": (870, 485), "par": 2, "max_burns": 4,
      "planets": [(480, 300, 44, 871200, "#7a6fd0", "Heavy")],
      "cores": [(389, 138), (696, 286)]},
-    {"name": "S-Curve",
+    {"name": "S-Curve", "intro": True,
      "sub": "Low planet, high planet. Two opposite bends in one flight.",
      "start": (80, 505), "target": (880, 95), "par": 2, "max_burns": 4,
      "planets": [(320, 170, 26, 304200, "#2ec4a6", "Low"),
                  (640, 430, 26, 304200, "#e08a3c", "High")],
      "cores": [(151, 282), (360, 66), (627, 54)]},
-    {"name": "The Well",
+    {"name": "The Well", "intro": True,
      "sub": "Drop from the top, swing between two wells, and climb out to the dock.",
      "start": (480, 65), "target": (480, 535), "par": 2, "max_burns": 5,
      "planets": [(235, 300, 28, 352800, "#3a9ad9", "West"),
                  (725, 300, 28, 352800, "#e08a3c", "East")],
      "cores": [(298, 163), (267, 409)]},
-    {"name": "Crossfire",
+    {"name": "Crossfire", "intro": True,
      "sub": "Four planets, one corridor. Small burns beat big ones here.",
      "start": (75, 300), "target": (885, 300), "par": 3, "max_burns": 5,
      "planets": [(300, 155, 22, 217800, "#c65b7a", "1"),
@@ -254,12 +264,12 @@ LEVELS = [
                  (480, 205, 20, 180000, "#e08a3c", "II"),
                  (665, 395, 24, 259200, "#3a9ad9", "III")],
      "cores": [(385, 205), (575, 395), (780, 300)]},
-    {"name": "The Loop", "sub": "Out, around the giant, and home again.",
+    {"name": "The Loop", "intro": True, "sub": "Out, around the giant, and home again.",
      "start": (100, 130), "target": (100, 470),
      "par": 2, "max_burns": 4,
      "planets": [(470, 300, 42, 793800, "#7a6fd0", "Loop")],
      "cores": [(61, 209), (44, 294), (49, 379)]},
-    {"name": "Thread the Needle", "sub": "A narrow gap of daylight. Fly it straight.",
+    {"name": "Thread the Needle", "intro": True, "sub": "A narrow gap of daylight. Fly it straight.",
      "start": (70, 300), "target": (890, 300),
      "par": 2, "max_burns": 4,
      "planets": [(480, 242, 28, 352800, "#2ec4a6", "A"), (480, 358, 28, 352800, "#3a9ad9", "B")],
@@ -284,12 +294,12 @@ LEVELS = [
      "par": 2, "max_burns": 4,
      "planets": [(480, 360, 62, 1729800, "#d96c4f", "Giant")],
      "cores": [(198, 253), (452, 441), (701, 319)]},
-    {"name": "Crosswind", "sub": "Four pulls at once in the corridor. Hold the middle.",
+    {"name": "Crosswind", "intro": True, "sub": "Four pulls at once in the corridor. Hold the middle.",
      "start": (70, 300), "target": (890, 300),
      "par": 2, "max_burns": 4,
      "planets": [(320, 195, 22, 217800, "#2ec4a6", "N1"), (320, 405, 22, 217800, "#e08a3c", "S1"), (640, 195, 22, 217800, "#3a9ad9", "N2"), (640, 405, 22, 217800, "#7a6fd0", "S2")],
      "cores": [(240, 418), (471, 463), (700, 420)]},
-    {"name": "The Gauntlet", "sub": "Everything you have learned, five planets deep.",
+    {"name": "The Gauntlet", "intro": True, "sub": "Everything you have learned, five planets deep.",
      "start": (60, 300), "target": (900, 300),
      "par": 3, "max_burns": 5,
      "planets": [(250, 180, 20, 180000, "#2ec4a6", "G1"), (400, 430, 26, 304200, "#e08a3c", "G2"), (560, 160, 20, 180000, "#3a9ad9", "G3"), (700, 420, 26, 304200, "#7a6fd0", "G4"), (820, 240, 18, 145800, "#d94f8a", "G5")],
@@ -343,7 +353,7 @@ LEVELS = [
                  (250, 480, 20, 180000, "#3a9ad9", "Eddy"),
                  (710, 120, 20, 180000, "#e08a3c", "Drift")],
      "cores": [(321, 32), (601, 49), (820, 256)]},
-    {"name": "Pinball", "sub": "Four bumpers, one lane.",
+    {"name": "Pinball", "intro": True, "sub": "Four bumpers, one lane.",
      "start": (60, 300), "target": (900, 300),
      "par": 2, "max_burns": 4,
      "planets": [(280, 200, 22, 217800, "#3a9ad9", "B1"),
@@ -358,7 +368,7 @@ LEVELS = [
                  (550, 180, 18, 145800, "#e08a3c", "Grain"),
                  (700, 420, 18, 145800, "#2ec4a6", "Speck")],
      "cores": [(288, 42), (557, 66), (779, 254)]},
-    {"name": "Bouncer", "sub": "New planet type: REPULSORS (orange dashed rings) push instead of pull. Thread the gate.",
+    {"name": "Bouncer", "intro": True, "sub": "New planet type: REPULSORS (orange dashed rings) push instead of pull. Thread the gate.",
      "start": (70, 300), "target": (890, 300),
      "par": 2, "max_burns": 4,
      "planets": [{"x": 480, "y": 180, "r": 26, "color": "#e08a3c",
@@ -410,7 +420,7 @@ LEVELS = [
                             "speed": 0.35, "phase": -1.5708}}],
      "wormholes": [(120, 540, 830, 70)],
      "cores": [(86, 289), (117, 499), (871, 289)]},
-    {"name": "Patrol Line", "sub": "New: PATH planets patrol a route instead of circling - a straight line, or a custom path. Time your launch.",
+    {"name": "Patrol Line", "intro": True, "sub": "New: PATH planets patrol a route instead of circling - a straight line, or a custom path. Time your launch.",
      "start": (60, 520), "target": (900, 80),
      "par": 3, "max_burns": 5,
      "planets": [{"x": 200, "y": 380, "r": 22, "color": "#3a9ad9",
@@ -616,15 +626,16 @@ def step_physics(x, y, vx, vy, planets, dt):
 
 
 def check_hit(x, y, planets, target, barriers=(), dock_pulses=None,
-              barrier_pulses=None, t=0.0):
+              barrier_pulses=None, t=0.0, dock_radii=None):
     """'crash' | 'dock' | 'lost' | None - same rules as the web edition.
     `target` is one (x, y) dock point, or a list of them: a level
     with several docks docks in ANY open one, so the preview must
     check them all, not just the first. `dock_pulses` / `barrier_pulses`
     are pulse specs parallel to `target` / `barriers` (None = always
     on): a dock whose pulse is OFF at t does not dock, and a barrier
-    whose pulse is OFF at t does not crash. Defaults keep every
-    existing caller all-on."""
+    whose pulse is OFF at t does not crash. `dock_radii` is the
+    per-dock radius parallel to `target` (None = the default 27).
+    Defaults keep every existing caller all-on."""
     for p in planets:
         if planet_crashed(x, y, p):
             return "crash"
@@ -642,7 +653,10 @@ def check_hit(x, y, planets, target, barriers=(), dock_pulses=None,
         if dock_pulses is not None and not pulse_on(
                 dock_pulses[idx] if idx < len(dock_pulses) else None, t):
             continue
-        if (x - tx) ** 2 + (y - ty) ** 2 < DOCK_RADIUS ** 2:
+        rad = DOCK_RADIUS
+        if dock_radii is not None and idx < len(dock_radii):
+            rad = dock_radii[idx]
+        if (x - tx) ** 2 + (y - ty) ** 2 < rad ** 2:
             return "dock"
     if x < -LOST_MARGIN or x > WIDTH + LOST_MARGIN \
             or y < -LOST_MARGIN or y > HEIGHT + LOST_MARGIN:
@@ -1010,11 +1024,17 @@ def _pickup_copy(entry):
     return [entry[0], entry[1]]
 
 
-def _pickup_out(entry):
+def _pickup_out(entry, default=CORE_RADIUS):
     """A core/fuel entry for a saved level: a plain (x, y) tuple
-    when static, a dict with its orbit/path when it moves."""
+    when static, a dict with its orbit/path when it moves. A
+    resized pickup also becomes a dict carrying "r" (omitted when
+    it equals the default, to keep the data clean)."""
     mv = normalize_mover(entry)
-    if mv.get("orbit") or mv.get("path") or mv.get("pulse"):
+    r = mv.get("r")
+    if r is not None and r == default:
+        r = None
+    if mv.get("orbit") or mv.get("path") or mv.get("pulse") \
+            or r is not None:
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = mv["orbit"]
@@ -1022,6 +1042,8 @@ def _pickup_out(entry):
             out["path"] = mv["path"]
         if mv.get("pulse"):
             out["pulse"] = dict(mv["pulse"])
+        if r is not None:
+            out["r"] = r
         return out
     return (mv["x"], mv["y"])
 
@@ -1029,6 +1051,78 @@ def _pickup_out(entry):
 def _pickup_pos(entry, t):
     """A core/fuel entry's position at time t."""
     return mover_at(normalize_mover(entry), t)
+
+
+def _clamp_r(value, lo, hi, default):
+    """A radius clamped into its bounds; a missing or bad value
+    reads as the default."""
+    try:
+        r = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(r):
+        return default
+    return max(float(lo), min(float(hi), r))
+
+
+def _valid_r(value, lo, hi, what):
+    """An "r" from a share code: a number inside its bounds, or
+    ValueError (a bad code is rejected, not silently fixed)."""
+    try:
+        r = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} is not a number")
+    if not math.isfinite(r) or r < lo or r > hi:
+        raise ValueError(f"{what} is out of range")
+    return r
+
+
+def core_r(entry, default=CORE_RADIUS):
+    """A core's collection radius: its "r" when set, else 19."""
+    if isinstance(entry, dict) and "r" in entry:
+        return _clamp_r(entry["r"], CORE_R_MIN, CORE_R_MAX, default)
+    return default
+
+
+def fuel_r(entry, default=FUEL_RADIUS):
+    """A fuel canister's collection radius: its "r" when set, else 19."""
+    if isinstance(entry, dict) and "r" in entry:
+        return _clamp_r(entry["r"], FUEL_R_MIN, FUEL_R_MAX, default)
+    return default
+
+
+def pad_r(spec, default=PAD_RADIUS):
+    """A start pad's radius: its "r" when set, else 12."""
+    if isinstance(spec, dict) and "r" in spec:
+        return _clamp_r(spec["r"], PAD_R_MIN, PAD_R_MAX, default)
+    return default
+
+
+def dock_r(spec, default=DOCK_RADIUS):
+    """A dock's radius: its "r" when set, else 27."""
+    if isinstance(spec, dict) and "r" in spec:
+        return _clamp_r(spec["r"], DOCK_R_MIN, DOCK_R_MAX, default)
+    return default
+
+
+def wormhole_r(entry, default=WORMHOLE_RADIUS):
+    """A wormhole pair's warp radius: its "r" when set, else 17.
+    Both mouths share the pair's size."""
+    if isinstance(entry, dict) and "r" in entry:
+        return _clamp_r(entry["r"], WORMHOLE_R_MIN, WORMHOLE_R_MAX,
+                        default)
+    return default
+
+
+def planet_true_r(pl):
+    """A planet's true radius: for a shaped planet the bounding
+    radius of its shape (the stored "r" can be stale - a shape
+    drawn big keeps a small "r" while its corners reach further);
+    for a round planet the stored "r"."""
+    shape = pl.get("shape") if isinstance(pl, dict) else None
+    if shape:
+        return max(math.hypot(dx, dy) for dx, dy in shape)
+    return pl["r"]
 
 
 def _barrier_poly(entry):
@@ -1049,6 +1143,17 @@ def barrier_centroid(poly):
     is measured from)."""
     return (sum(q[0] for q in poly) / len(poly),
             sum(q[1] for q in poly) / len(poly))
+
+
+def rotate_poly(pts, cx, cy, deg):
+    """Polygon points rotated around (cx, cy) by deg degrees
+    (positive = clockwise on screen, y down). Rounded to 2
+    decimals so the level data stays clean."""
+    th = math.radians(deg)
+    c, s = math.cos(th), math.sin(th)
+    return [[round(cx + (qx - cx) * c - (qy - cy) * s, 2),
+             round(cy + (qx - cx) * s + (qy - cy) * c, 2)]
+            for (qx, qy) in pts]
 
 
 def barrier_poly_at(entry, t):
@@ -1146,7 +1251,9 @@ def path_position(pts, speed, phase, t, loop=False):
 # ----------------------------------------------------------------------
 def normalize_mover(value):
     """A start/target as a mover dict. A plain (x, y) tuple becomes
-    a static mover."""
+    a static mover. An optional "r" radius is kept (clamped to the
+    widest resizable range); the kind-specific readers clamp it
+    further to their own bounds."""
     if isinstance(value, dict):
         mv = {"x": float(value.get("x", 0.0)),
               "y": float(value.get("y", 0.0))}
@@ -1160,6 +1267,13 @@ def normalize_mover(value):
         pulse = _norm_pulse(value.get("pulse"))
         if pulse is not None:
             mv["pulse"] = pulse
+        if value.get("r") is not None:
+            try:
+                r = float(value["r"])
+            except (TypeError, ValueError):
+                r = None
+            if r is not None and math.isfinite(r):
+                mv["r"] = max(5.0, min(100.0, r))
         return mv
     return {"x": float(value[0]), "y": float(value[1])}
 
@@ -1228,10 +1342,16 @@ def _ed_motion_parts(spec):
     return parts
 
 
-def _mover_out(mv):
+def _mover_out(mv, default=None):
     """An editor mover as a level start/target: a plain (x, y) tuple
-    when static, a dict with its orbit/path when it moves."""
-    if mv.get("orbit") or mv.get("path") or mv.get("pulse"):
+    when static, a dict with its orbit/path when it moves. A
+    resized pad/dock also becomes a dict carrying "r" (omitted
+    when it equals the default, to keep the data clean)."""
+    r = mv.get("r") if isinstance(mv, dict) else None
+    if r is not None and default is not None and r == default:
+        r = None
+    if mv.get("orbit") or mv.get("path") or mv.get("pulse") \
+            or r is not None:
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = dict(mv["orbit"])
@@ -1242,6 +1362,8 @@ def _mover_out(mv):
                            "loop": mv["path"].get("loop") is True}
         if mv.get("pulse"):
             out["pulse"] = dict(mv["pulse"])
+        if r is not None:
+            out["r"] = r
         return out
     return (mv["x"], mv["y"])
 
@@ -1302,7 +1424,7 @@ def planet_crashed(x, y, planet):
 
 def _norm_shape(raw):
     """Validate a custom planet shape: 3-12 offset points, each
-    within +/-70 px of the center, a simple polygon with real area.
+    within +/-100 px of the center, a simple polygon with real area.
     Returns the cleaned offsets, or None when it is not a shape."""
     if not isinstance(raw, (list, tuple)):
         return None
@@ -1316,8 +1438,8 @@ def _norm_shape(raw):
             return None
         if not (math.isfinite(dx) and math.isfinite(dy)):
             return None
-        pts.append([max(-70.0, min(70.0, dx)),
-                    max(-70.0, min(70.0, dy))])
+        pts.append([max(-100.0, min(100.0, dx)),
+                    max(-100.0, min(100.0, dy))])
     pts = clean_poly(pts)
     if len(pts) < 3 or abs(polygon_area(pts)) < SHAPE_MIN_AREA:
         return None
@@ -1424,10 +1546,12 @@ def wormhole_step(x, y, wormholes, skip=-1, entries=None, t=0.0):
                 b = e.get("b")
                 pu_a = a.get("pulse") if isinstance(a, dict) else None
                 pu_b = b.get("pulse") if isinstance(b, dict) else None
-        if (x - ax) ** 2 + (y - ay) ** 2 < WORMHOLE_RADIUS ** 2:
+        wr = wormhole_r(entries[k]) \
+            if entries is not None and k < len(entries) else WORMHOLE_RADIUS
+        if (x - ax) ** 2 + (y - ay) ** 2 < wr ** 2:
             if pulse_on(pu_a, t):
                 return bx, by, True, k
-        if (x - bx) ** 2 + (y - by) ** 2 < WORMHOLE_RADIUS ** 2:
+        if (x - bx) ** 2 + (y - by) ** 2 < wr ** 2:
             if pulse_on(pu_b, t):
                 return ax, ay, True, k
     return x, y, False, -1
@@ -1471,7 +1595,8 @@ def predict_path(x, y, vx, vy, specs, target, t0=0.0, wormholes=(),
                             barrier_pulses=[
                                 b.get("pulse") if isinstance(b, dict)
                                 else None for b in barriers],
-                            t=t)
+                            t=t,
+                            dock_radii=[dock_r(ds) for ds in dock_specs])
         if outcome:
             points.append((x, y))
             return points, outcome
@@ -1504,7 +1629,7 @@ def level_specs(lv):
                     sp["shape"] = shape
                     # the bounding radius is the shape: gravity and
                     # the crash zone both follow it
-                    sp["r"] = max(12.0, min(70.0, max(
+                    sp["r"] = max(PLANET_R_MIN, min(PLANET_R_MAX, max(
                         math.hypot(dx, dy) for dx, dy in shape)))
         else:
             px, py, r, _mu, color, label = p
@@ -1562,7 +1687,9 @@ def _norm_wormhole(entry):
     """A wormhole entry normalized: a plain 4-tuple stays one; a dict
     with movers "a" and "b" becomes a per-mouth pair dict (a mouth
     with no motion is a plain {"x","y"}). A pair with no moving
-    mouth becomes a plain 4-tuple. Returns None when malformed."""
+    mouth becomes a plain 4-tuple, unless it carries a resized
+    "r" - then it stays a dict so the size survives. Returns None
+    when malformed."""
     if isinstance(entry, dict):
         if "a" not in entry or "b" not in entry:
             return None
@@ -1573,13 +1700,25 @@ def _norm_wormhole(entry):
             return None
         a = normalize_mover(a)
         b = normalize_mover(b)
+        r = None
+        if entry.get("r") is not None:
+            r = _clamp_r(entry["r"], WORMHOLE_R_MIN, WORMHOLE_R_MAX,
+                         WORMHOLE_RADIUS)
+            if r == WORMHOLE_RADIUS:
+                r = None
         if not (a.get("orbit") or a.get("path")
                 or b.get("orbit") or b.get("path")
                 or a.get("pulse") or b.get("pulse")):
             ax, ay = mover_at(a, 0.0)
             bx, by = mover_at(b, 0.0)
+            if r is not None:
+                return {"a": {"x": ax, "y": ay},
+                        "b": {"x": bx, "y": by}, "r": r}
             return (ax, ay, bx, by)
-        return {"a": a, "b": b}
+        out = {"a": a, "b": b}
+        if r is not None:
+            out["r"] = r
+        return out
     if isinstance(entry, (list, tuple)) and len(entry) == 4:
         try:
             return tuple(float(v) for v in entry)
@@ -1591,18 +1730,26 @@ def _norm_wormhole(entry):
 def _wormhole_copy(entry):
     """A deep copy of a wormhole entry (plain tuple or per-mouth dict)."""
     if isinstance(entry, dict):
-        return {"a": normalize_mover(entry["a"]),
-                "b": normalize_mover(entry["b"])}
+        out = {"a": normalize_mover(entry["a"]),
+               "b": normalize_mover(entry["b"])}
+        if "r" in entry:
+            out["r"] = entry["r"]
+        return out
     return list(entry)
 
 
 def _wormhole_to_code(entry):
     """A wormhole for a share code: a plain 4-element list, or a dict
     with a mover per mouth (a plain [x, y] when that mouth is
-    static, a dict with its orbit/path when it moves)."""
+    static, a dict with its orbit/path when it moves). A resized
+    pair also carries "r" (omitted when it equals the default)."""
     if isinstance(entry, dict):
-        return {"a": _mover_to_code(entry["a"]),
-                "b": _mover_to_code(entry["b"])}
+        out = {"a": _mover_to_code(entry["a"]),
+               "b": _mover_to_code(entry["b"])}
+        r = entry.get("r")
+        if r is not None and r != WORMHOLE_RADIUS:
+            out["r"] = r
+        return out
     return list(entry)
 
 
@@ -1669,11 +1816,17 @@ def level_probe_mode(lv):
 LEVEL_CODE_PREFIX = "ORBITAL1:"
 
 
-def _mover_to_code(value):
+def _mover_to_code(value, default=None):
     """A start/target for a share code: a plain [x, y] when static,
-    a dict with its orbit/path when it moves."""
+    a dict with its orbit/path when it moves. A resized mover also
+    becomes a dict carrying "r" (omitted when it equals the
+    default, to keep codes clean)."""
     mv = normalize_mover(value)
-    if mv.get("orbit") or mv.get("path") or mv.get("pulse"):
+    r = mv.get("r")
+    if r is not None and default is not None and r == default:
+        r = None
+    if mv.get("orbit") or mv.get("path") or mv.get("pulse") \
+            or r is not None:
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = mv["orbit"]
@@ -1681,14 +1834,18 @@ def _mover_to_code(value):
             out["path"] = mv["path"]
         if mv.get("pulse"):
             out["pulse"] = dict(mv["pulse"])
+        if r is not None:
+            out["r"] = r
         return out
     return [mv["x"], mv["y"]]
 
 
 def level_to_code(lv):
     payload = {"name": str(lv["name"]), "sub": str(lv.get("sub", "")),
-               "starts": [_mover_to_code(s) for s in level_starts(lv)],
-               "targets": [_mover_to_code(t) for t in level_targets(lv)],
+               "starts": [_mover_to_code(s, PAD_RADIUS)
+                          for s in level_starts(lv)],
+               "targets": [_mover_to_code(t, DOCK_RADIUS)
+                           for t in level_targets(lv)],
                "par": int(lv["par"]), "max_burns": int(lv["max_burns"]),
                "planets": [{"x": p["x"], "y": p["y"], "r": p["r"],
                             "color": p.get("color", "#3fa7ff"),
@@ -1699,8 +1856,10 @@ def level_to_code(lv):
                             **({"pulse": p["pulse"]} if p.get("pulse") else {}),
                             **({"shape": p["shape"]} if p.get("shape") else {})}
                            for p in level_specs(lv)],
-               "cores": [_mover_to_code(c) for c in lv["cores"]],
-               "fuel": [_mover_to_code(f) for f in lv.get("fuel", [])],
+               "cores": [_mover_to_code(c, CORE_RADIUS)
+                         for c in lv["cores"]],
+               "fuel": [_mover_to_code(f, FUEL_RADIUS)
+                        for f in lv.get("fuel", [])],
                "wormholes": [_wormhole_to_code(w)
                             for w in level_wormholes(lv)],
                "barriers": [_barrier_to_code(b)
@@ -1772,7 +1931,10 @@ def _code_path(pth):
 def _code_mover(value, what):
     """A start/target from a code: a plain [x, y] point, or a dict
     with an orbit/path (a moving pad or dock). Returns a mover dict
-    when it moves, else a plain (x, y) tuple."""
+    when it moves, else a plain (x, y) tuple. A dict may also carry
+    a resized "r" (validated against the kind's bounds - a bad
+    radius rejects the code); a resized mover stays a dict even
+    when it does not move, so the size survives."""
     if isinstance(value, dict):
         mv = {"x": _code_num(value.get("x"), 0, WIDTH, what + " x"),
               "y": _code_num(value.get("y"), 0, HEIGHT, what + " y")}
@@ -1785,7 +1947,26 @@ def _code_mover(value, what):
         pulse = _norm_pulse(value.get("pulse"))
         if pulse is not None:
             mv["pulse"] = pulse
-        if "orbit" in mv or "path" in mv or "pulse" in mv:
+        if "r" in value:
+            # bounds (and the default) depend on what this mover is;
+            # wormhole mouths have no per-mouth radius, so one there
+            # is ignored
+            if what.startswith("start"):
+                lo, hi, default = PAD_R_MIN, PAD_R_MAX, PAD_RADIUS
+            elif what.startswith("target"):
+                lo, hi, default = DOCK_R_MIN, DOCK_R_MAX, DOCK_RADIUS
+            elif what.startswith("core"):
+                lo, hi, default = CORE_R_MIN, CORE_R_MAX, CORE_RADIUS
+            elif what.startswith("fuel"):
+                lo, hi, default = FUEL_R_MIN, FUEL_R_MAX, FUEL_RADIUS
+            else:
+                lo = hi = default = None
+            if lo is not None:
+                r = _valid_r(value["r"], lo, hi, what + " radius")
+                if r != default:
+                    mv["r"] = r
+        if "orbit" in mv or "path" in mv or "pulse" in mv \
+                or "r" in mv:
             return mv
         return (mv["x"], mv["y"])
     return _code_point(value, what)
@@ -1855,7 +2036,8 @@ def code_to_level(code):
             color = PLANET_COLORS[i % len(PLANET_COLORS)]
         planet = {"x": _code_num(p.get("x"), 0, WIDTH, "planet x"),
                   "y": _code_num(p.get("y"), 0, HEIGHT, "planet y"),
-                  "r": _code_num(p.get("r"), 12, 70, "planet radius"),
+                  "r": _code_num(p.get("r"), PLANET_R_MIN, PLANET_R_MAX,
+                                 "planet radius"),
                   "color": color,
                   "label": str(p.get("label", ""))[:18]}
         if p.get("repel") is True:
@@ -1872,7 +2054,7 @@ def code_to_level(code):
         shape = _norm_shape(p.get("shape"))
         if shape is not None:
             planet["shape"] = shape
-            planet["r"] = max(12.0, min(70.0, max(
+            planet["r"] = max(PLANET_R_MIN, min(PLANET_R_MAX, max(
                 math.hypot(dx, dy) for dx, dy in shape)))
         planets.append(planet)
 
@@ -1892,7 +2074,11 @@ def code_to_level(code):
                 b = _code_mover(w["b"], "wormhole B")
             except ValueError:
                 raise ValueError("a wormhole in the code is malformed")
-            n = _norm_wormhole({"a": a, "b": b})
+            pair = {"a": a, "b": b}
+            if "r" in w:
+                pair["r"] = _valid_r(w["r"], WORMHOLE_R_MIN,
+                                     WORMHOLE_R_MAX, "wormhole radius")
+            n = _norm_wormhole(pair)
             if n is None:
                 raise ValueError("a wormhole in the code is malformed")
             if isinstance(n, dict):
@@ -1917,16 +2103,19 @@ def code_to_level(code):
                           _code_num(w[2], 0, WIDTH, "wormhole x"),
                           _code_num(w[3], 0, HEIGHT, "wormhole y")))
 
-    # a core or fuel canister on a wormhole mouth is uncollectable -
-    # the warp (17 px) swallows the ship before it can reach the
-    # pickup (19 px) - so a code that puts one there is rejected,
-    # the same rule the editor's Core tool enforces. Checked at
-    # the mouths' t=0 positions, moving mouths included.
+    # a core or fuel canister too close to a wormhole mouth is
+    # uncollectable - the warp swallows the ship before it can reach
+    # the pickup - so a code that puts one there is rejected, the
+    # same rule the editor's Core tool enforces: the gap must exceed
+    # wormhole_r + pickup_r + 5 px (41 px at the default sizes).
+    # Checked at the mouths' t=0 positions, moving mouths included.
     for c in cores:
-        if _near_wormhole(*_pickup_pos(c, 0.0), wormholes, dist=41.0):
+        if _wormhole_pickup_need(*_pickup_pos(c, 0.0), wormholes,
+                                 core_r(c)) is not None:
             raise ValueError("a core in the code sits on a wormhole mouth")
     for f in fuel:
-        if _near_wormhole(*_pickup_pos(f, 0.0), wormholes, dist=41.0):
+        if _wormhole_pickup_need(*_pickup_pos(f, 0.0), wormholes,
+                                 fuel_r(f)) is not None:
             raise ValueError("a fuel canister in the code sits on a wormhole mouth")
 
     raw_barriers = []
@@ -2096,7 +2285,16 @@ EDITOR_HELP_TEXT = (
     "Orbit spd and Path spd boxes set the speed of the "
     "selected planet or the pad/dock - the wheel does the "
     "same thing, hovered over the thing with the Orbit or "
-    "Path tool active.")
+    "Path tool active. "
+    "Rotate tool: click a shaped planet, a barrier, a wormhole, "
+    "or anything with an orbit or a path to turn it 15 degrees "
+    "(Shift+click turns it back); the wheel over one does the "
+    "same. A wormhole pair turns around its middle; an orbit or "
+    "path turns around its own center. Round planets and still "
+    "cores, fuel, pads and docks have nothing to rotate. "
+    "Size box: with the Sel tool, the wheel over a pad, dock, "
+    "core, fuel canister or wormhole resizes it (Shift+wheel "
+    "is 10 px a turn), or type its radius in the box.")
 
 
 class OrbitalGame:
@@ -2130,7 +2328,14 @@ class OrbitalGame:
         # current playtest level (None: no playtest yet this edit)
 
         self.hud1 = tk.Label(root, font=("Consolas", self.FS(13), "bold"),
-                             anchor="w", bg="#0b1020", fg=COLORS["text"])
+                             anchor="w", bg="#0b1020", fg=COLORS["text"],
+                             # wraplength caps this long one-line
+                             # readout: at big text sizes it wraps to
+                             # a second line instead of widening the
+                             # window (same trick as the stats label
+                             # below) - without it the "Intro" tag at
+                             # the end of a long header was cut off
+                             wraplength=int(950 * self.S))
         self.hud1.pack(fill="x")
         self.hud2 = tk.Label(root, font=("Consolas", self.FS(11)), anchor="w",
                              bg="#0b1020", fg=COLORS["dim"])
@@ -2362,7 +2567,8 @@ class OrbitalGame:
                            ("Dock", "target"), ("Core", "core"),
                            ("Fuel", "fuel"),
                            ("Wormhole", "wormhole"), ("Orbit", "orbit"),
-                           ("Path", "path"), ("Pulse", "pulse"),
+                           ("Path", "path"), ("Rotate", "rotate"),
+                           ("Pulse", "pulse"),
                            ("Barrier", "barrier"),
                            ("Del Bar", "delbarrier"),
                            ("Erase", "erase")):
@@ -2372,7 +2578,7 @@ class OrbitalGame:
                            selectcolor="#22335c", activebackground="#0b1020",
                            activeforeground=COLORS["text"],
                            font=("Consolas", self.FS(10)),
-                           indicatoron=False, padx=1, pady=3).pack(side="left", padx=0)
+                           indicatoron=False, padx=0, pady=3).pack(side="left", padx=0)
         # second row when the text is big, same row as the tools at 1x
         ed_parent = self.ed_bar2 if self.ed_bar2 is not None \
             else self.ed_bar
@@ -2402,7 +2608,7 @@ class OrbitalGame:
             btn = tk.Button(ed_parent, text=text, command=cmd,
                             bg="#16213c", fg=COLORS["text"],
                             activebackground="#22335c", relief="flat",
-                            padx=2, pady=3, takefocus=0)
+                            padx=1, pady=3, takefocus=0)
             btn.pack(side="left", padx=1)
             if text == "Save":
                 self.ed_save_btn = btn
@@ -2414,7 +2620,7 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10))).pack(side="left",
                                                       padx=(2, 4))
         self.ed_sub = tk.Entry(self.ed_sub_row, bg="#16213c",
-                               fg=COLORS["text"],
+                               fg=COLORS["text"], width=4,
                                insertbackground="#dbe7ff", relief="flat",
                                font=("Consolas", self.FS(10)))
         self.ed_sub.pack(side="left", fill="x", expand=True, padx=(0, 4))
@@ -2427,7 +2633,7 @@ class OrbitalGame:
                                                       padx=(6, 2))
         self.ed_orbit_spd = tk.Spinbox(
             self.ed_sub_row, from_=-1.5, to=1.5, increment=0.05,
-            width=5, bg="#16213c", fg=COLORS["text"], relief="flat",
+            width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
             font=("Consolas", self.FS(10)),
             command=self._ed_orbit_spd_changed)
         self.ed_orbit_spd.pack(side="left")
@@ -2441,7 +2647,7 @@ class OrbitalGame:
                                                       padx=(6, 2))
         self.ed_path_spd = tk.Spinbox(
             self.ed_sub_row, from_=5, to=300, increment=5,
-            width=5, bg="#16213c", fg=COLORS["text"], relief="flat",
+            width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
             font=("Consolas", self.FS(10)),
             command=self._ed_path_spd_changed)
         self.ed_path_spd.pack(side="left")
@@ -2466,6 +2672,25 @@ class OrbitalGame:
             "<FocusOut>", lambda _e: self._ed_pulse_changed())
         self.ed_pulse.bind(
             "<Return>", lambda _e: self._ed_pulse_changed())
+        # Size for the selected pad, dock, core, fuel canister,
+        # wormhole or planet: its radius in px (5..100, 2 px
+        # steps). It shows the radius of the selected object and
+        # lets it be typed in; the wheel does the same thing with
+        # the Sel tool. A barrier selected, or nothing: greyed out.
+        tk.Label(self.ed_sub_row, text="Size:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(6, 2))
+        self.ed_size = tk.Spinbox(
+            self.ed_sub_row, from_=5, to=100, increment=2,
+            width=3, bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)),
+            command=self._ed_size_changed)
+        self.ed_size.pack(side="left")
+        self.ed_size.bind(
+            "<FocusOut>", lambda _e: self._ed_size_changed())
+        self.ed_size.bind(
+            "<Return>", lambda _e: self._ed_size_changed())
         # Numbered cores: when on, cores must be collected in order
         self.ed_core_order_var = tk.BooleanVar(value=False)
         tk.Checkbutton(self.ed_sub_row, text="Numbered cores",
@@ -2484,7 +2709,7 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10))).pack(side="left",
                                                       padx=(6, 2))
         self.ed_time = tk.Spinbox(
-            self.ed_sub_row, from_=10, to=60, width=3,
+            self.ed_sub_row, from_=10, to=60, width=2,
             bg="#16213c", fg=COLORS["text"], relief="flat",
             font=("Consolas", self.FS(10)))
         self.ed_time.pack(side="left")
@@ -3941,7 +4166,7 @@ class OrbitalGame:
             if not pulse_on(spec.get("pulse"), self.clock):
                 continue   # an OFF dock does not dock
             tx, ty = mover_at(spec, self.clock)
-            if (x - tx) ** 2 + (y - ty) ** 2 < DOCK_RADIUS ** 2:
+            if (x - tx) ** 2 + (y - ty) ** 2 < dock_r(spec) ** 2:
                 return "dock", di
         if x < -LOST_MARGIN or x > WIDTH + LOST_MARGIN \
                 or y < -LOST_MARGIN or y > HEIGHT + LOST_MARGIN:
@@ -3954,7 +4179,8 @@ class OrbitalGame:
         for i, (cx, cy, got) in enumerate(self.cores):
             if not got and pulse_on(self.core_specs[i].get("pulse"),
                                     self.clock) \
-                    and (x - cx) ** 2 + (y - cy) ** 2 <= CORE_RADIUS ** 2:
+                    and (x - cx) ** 2 + (y - cy) ** 2 \
+                    <= core_r(self.core_specs[i]) ** 2:
                 if self.core_order and i != self.next_core:
                     # numbered cores come in order: touching a later
                     # one is not a pickup, just a nudge (once per
@@ -3976,7 +4202,7 @@ class OrbitalGame:
             if not got and pulse_on(self.fuel_specs[i].get("pulse"),
                                     self.clock) \
                     and (x - fx) ** 2 + (y - fy) ** 2 \
-                    <= FUEL_RADIUS ** 2:
+                    <= fuel_r(self.fuel_specs[i]) ** 2:
                 # a fuel canister buys one more correction burn,
                 # for this run only - the budget resets on retry
                 self.fuel[i] = (fx, fy, True)
@@ -4346,11 +4572,16 @@ class OrbitalGame:
             probe_txt = (f" · Probes {len(self.probes)} · "
                          f"Docked {self.docked}/{self.probe_par} · "
                          f"{mode_txt}")
-        intro_txt = " · Introduction (half orbytes)" \
+        intro_txt = " · Intro (half orbytes)" \
             if lv.get("intro") else ""
         self.hud1.config(
-            text=f"Mission {self.level_i + 1} of {total}{best_txt} — "
-                 f"{lv['name']}{intro_txt}{probe_txt}")
+            # the intro tag sits right after the mission name, ahead
+            # of the best records: at big text sizes the header is
+            # longer than the window, and the tag used to be the part
+            # that got cut off (with the wraplength above, the
+            # records wrap to a second line instead)
+            text=f"Mission {self.level_i + 1} of {total} — "
+                 f"{lv['name']}{intro_txt}{best_txt}{probe_txt}")
         self.hud2.config(text="  " + self.message)
         # the burn pips are the ACTIVE probe's own budget (each
         # probe gets burns_cap burns; the star rating uses the
@@ -4376,7 +4607,7 @@ class OrbitalGame:
             f"·   Orbytes {int(self.save.get('orbytes', 0))}"))
         self.pager_label.config(
             text=f"Level {self.level_i + 1} — {lv['name']}"
-                 f"{' · Introduction' if lv.get('intro') else ''}")
+                 f"{' · Intro' if lv.get('intro') else ''}")
         self.pager_prev.config(
             state="normal" if self.level_i > 0 else "disabled")
         nxt = self.level_i + 1
@@ -4403,6 +4634,22 @@ class OrbitalGame:
         self.bar_btns["Clear ghost"].config(
             state="normal"
             if str(self.level_i) in self.save["ghost"] else "disabled")
+        # A header that wraps to two lines (big text + long mission
+        # name + full best records) makes the window taller: keep
+        # the window hugging its contents so the bottom rows are
+        # never pushed out of view when the header grows mid-session
+        # (a win adds best records). Grow-only: the window never
+        # shrinks back on a shorter header, so paging between
+        # missions does not bounce its height. Only checked when
+        # the header text actually changed - sync_ui runs every few
+        # ticks during a flight, and the header does not change
+        # there.
+        hud_text = self.hud1.cget("text")
+        if hud_text != getattr(self, "_hud1_text", None):
+            self._hud1_text = hud_text
+            self.root.update_idletasks()
+            if self.root.winfo_reqheight() > self.root.winfo_height():
+                self._fit_window()
 
     # ---------------- drawing ----------------
     def draw_static(self):
@@ -4774,8 +5021,9 @@ class OrbitalGame:
         # the pads and the docks move with the mission clock
         for i, spec in enumerate(self.start_specs):
             px, py = mover_at(spec, self.clock)
-            c.coords(self.it_pads[i]["ring"], X(px - 12), X(py - 12),
-                     X(px + 12), X(py + 12))
+            pr = pad_r(spec)
+            c.coords(self.it_pads[i]["ring"], X(px - pr), X(py - pr),
+                     X(px + pr), X(py + pr))
             pad_on = pulse_on(spec.get("pulse"), self.clock)
             c.itemconfig(self.it_pads[i]["ring"],
                          outline=COLORS["dim"] if pad_on
@@ -4783,14 +5031,15 @@ class OrbitalGame:
             c.itemconfig(self.it_pads[i]["label"],
                          fill=COLORS["dim"] if pad_on
                          else _blend(COLORS["dim"], "#0b1020", 0.65))
-            c.coords(self.it_pads[i]["label"], X(px), X(py + 24))
+            c.coords(self.it_pads[i]["label"], X(px), X(py + pr + 12))
         for i, spec in enumerate(self.target_specs):
             px, py = mover_at(spec, self.clock)
             # a filled dock reads as taken (dimmed ring, no dot)
             filled = i in self.docked_docks
+            dr = dock_r(spec)
             c.coords(self.it_docks[i]["ring"],
-                     X(px - DOCK_RADIUS), X(py - DOCK_RADIUS),
-                     X(px + DOCK_RADIUS), X(py + DOCK_RADIUS))
+                     X(px - dr), X(py - dr),
+                     X(px + dr), X(py + dr))
             dock_on = pulse_on(spec.get("pulse"), self.clock)
             c.itemconfig(self.it_docks[i]["ring"],
                          outline=COLORS["dim"] if filled
@@ -4808,7 +5057,7 @@ class OrbitalGame:
                          fill=_blend(COLORS["station"], "#0b1020", 0.65)
                          if not dock_on else COLORS["station"])
             c.coords(self.it_docks[i]["label"], X(px),
-                     X(py + DOCK_RADIUS + 14))
+                     X(py + dr + 14))
         # ghost of the best run on this mission, one line per segment
         # so wormhole jumps stay gaps instead of streaks
         ghost = self.save["ghost"].get(str(self.level_i))
@@ -4887,8 +5136,8 @@ class OrbitalGame:
                     mouth_pulses[m] = mv.get("pulse") \
                         if isinstance(mv, dict) else None
             for m, ((ring, dot), (wx, wy)) in enumerate(zip(pair, ends)):
-                rad = WORMHOLE_RADIUS + 4 + math.sin(self.clock * 3.0
-                                                     + k * 1.7) * 2.5
+                rad = wormhole_r(entry) + 4 + math.sin(self.clock * 3.0
+                                                       + k * 1.7) * 2.5
                 c.coords(ring, X(wx - rad), X(wy - rad), X(wx + rad),
                          X(wy + rad))
                 c.coords(dot, X(wx - 4), X(wy - 4), X(wx + 4), X(wy + 4))
@@ -4907,8 +5156,10 @@ class OrbitalGame:
                 # a moving core rides the clock - reposition its
                 # diamond and number every frame or it sits still
                 # where it was created even though the pickup moves
-                c.coords(item, X(_cx), X(_cy - 8), X(_cx + 6), X(_cy),
-                         X(_cx), X(_cy + 8), X(_cx - 6), X(_cy))
+                cs = core_r(spec) / CORE_RADIUS
+                c.coords(item, X(_cx), X(_cy - 8 * cs), X(_cx + 6 * cs),
+                         X(_cy), X(_cx), X(_cy + 8 * cs),
+                         X(_cx - 6 * cs), X(_cy))
                 c.itemconfig(item, fill=COLORS["core"]
                              if pulse_on(spec.get("pulse"), self.clock)
                              else _blend(COLORS["core"], "#0b1020", 0.65))
@@ -4925,10 +5176,11 @@ class OrbitalGame:
                 self._hide(dot)
             else:
                 # same for a moving fuel canister
-                c.coords(ring, X(_fx - 8), X(_fy - 8), X(_fx + 8),
-                         X(_fy + 8))
-                c.coords(dot, X(_fx - 3), X(_fy - 3), X(_fx + 3),
-                         X(_fy + 3))
+                fs = fuel_r(spec) / FUEL_RADIUS
+                c.coords(ring, X(_fx - 8 * fs), X(_fy - 8 * fs),
+                         X(_fx + 8 * fs), X(_fy + 8 * fs))
+                c.coords(dot, X(_fx - 3 * fs), X(_fy - 3 * fs),
+                         X(_fx + 3 * fs), X(_fy + 3 * fs))
                 fuel_on = pulse_on(spec.get("pulse"), self.clock)
                 c.itemconfig(ring, outline="#ff9a3c" if fuel_on
                              else _blend("#ff9a3c", "#0b1020", 0.65))
@@ -5352,17 +5604,21 @@ class OrbitalGame:
                 q["pulse"] = dict(q["pulse"])
             planets.append(q)
         out = {"name": name, "sub": sub,
-               "start": _mover_out(ed["starts"][0]),
-               "target": _mover_out(ed["targets"][0]),
-               "starts": [_mover_out(s) for s in ed["starts"][:STARTS_MAX]],
-               "targets": [_mover_out(t) for t in ed["targets"][:DOCKS_MAX]],
+               "start": _mover_out(ed["starts"][0], PAD_RADIUS),
+               "target": _mover_out(ed["targets"][0], DOCK_RADIUS),
+               "starts": [_mover_out(s, PAD_RADIUS)
+                          for s in ed["starts"][:STARTS_MAX]],
+               "targets": [_mover_out(t, DOCK_RADIUS)
+                           for t in ed["targets"][:DOCKS_MAX]],
                "probes": probes, "probe_par": probe_par,
                "probe_mode": probe_mode,
                "par": par, "max_burns": burns,
                "planets": planets,
-               "cores": [_pickup_out(c) for c in ed["cores"][:24]],
+               "cores": [_pickup_out(c, CORE_RADIUS)
+                         for c in ed["cores"][:24]],
                "core_order": bool(ed.get("core_order", False)),
-               "fuel": [_pickup_out(f) for f in ed["fuel"][:FUEL_MAX]],
+               "fuel": [_pickup_out(f, FUEL_RADIUS)
+                        for f in ed["fuel"][:FUEL_MAX]],
                "wormholes": [_wormhole_copy(w) for w in ed["wormholes"][:8]],
                "barriers": [_barrier_copy(b) for b in ed["barriers"][:BARRIER_MAX]]}
         if time_limit != FLIGHT_TIMEOUT:
@@ -6481,6 +6737,7 @@ class OrbitalGame:
         self._ed_orbit_spd_changed()
         self._ed_path_spd_changed()
         self._ed_pulse_changed()
+        self._ed_size_changed()
 
     def _ed_sync_speed_boxes(self):
         """Show the selected motion's speeds in the boxes (called on
@@ -6602,6 +6859,138 @@ class OrbitalGame:
             self.ed_pulse.delete(0, "end")
             self.ed_pulse.insert(0, "%g" % val)
 
+    def _ed_size_target(self):
+        """The selected object the Size box edits: a pad, dock,
+        core, fuel canister, wormhole or planet (a barrier, or
+        nothing, has no size). Returns (kind, idx, lo, hi,
+        default) or None."""
+        ed = self.editor
+        if ed is None:
+            return None
+        sel = ed.get("sel")
+        if sel is None:
+            return None
+        kind, idx = sel
+        if not isinstance(idx, int):
+            return None
+        if kind == "start" and 0 <= idx < len(ed["starts"]):
+            return ("start", idx, PAD_R_MIN, PAD_R_MAX, PAD_RADIUS)
+        if kind == "target" and 0 <= idx < len(ed["targets"]):
+            return ("target", idx, DOCK_R_MIN, DOCK_R_MAX, DOCK_RADIUS)
+        if kind == "core" and 0 <= idx < len(ed["cores"]):
+            return ("core", idx, CORE_R_MIN, CORE_R_MAX, CORE_RADIUS)
+        if kind == "fuel" and 0 <= idx < len(ed["fuel"]):
+            return ("fuel", idx, FUEL_R_MIN, FUEL_R_MAX, FUEL_RADIUS)
+        if kind == "wormhole" and 0 <= idx < len(ed["wormholes"]):
+            return ("wormhole", idx, WORMHOLE_R_MIN, WORMHOLE_R_MAX,
+                    WORMHOLE_RADIUS)
+        if kind == "planet" and 0 <= idx < len(ed["planets"]):
+            return ("planet", idx, PLANET_R_MIN, PLANET_R_MAX,
+                    planet_true_r(ed["planets"][idx]))
+        return None
+
+    def _ed_size_get(self, tgt):
+        """The current radius of the Size target."""
+        kind, idx, _lo, _hi, default = tgt
+        ed = self.editor
+        if kind == "start":
+            return pad_r(ed["starts"][idx])
+        if kind == "target":
+            return dock_r(ed["targets"][idx])
+        if kind == "core":
+            return core_r(ed["cores"][idx])
+        if kind == "fuel":
+            return fuel_r(ed["fuel"][idx])
+        if kind == "planet":
+            return planet_true_r(ed["planets"][idx])
+        return wormhole_r(ed["wormholes"][idx])
+
+    def _ed_size_set(self, tgt, new):
+        """Write a radius into the Size target. The resize helpers
+        take a delta, so the delta is (new - current); they clamp
+        to the kind bounds and drop "r" when it returns to the
+        default."""
+        kind, idx, lo, hi, default = tgt
+        ed = self.editor
+        if kind == "start":
+            mv = ed["starts"][idx]
+            self._ed_resize_mover(mv, new - pad_r(mv), lo, hi, default)
+        elif kind == "target":
+            mv = ed["targets"][idx]
+            self._ed_resize_mover(mv, new - dock_r(mv), lo, hi, default)
+        elif kind == "core":
+            self._ed_resize_pickup(ed["cores"], idx,
+                                   new - core_r(ed["cores"][idx]),
+                                   lo, hi, default)
+        elif kind == "fuel":
+            self._ed_resize_pickup(ed["fuel"], idx,
+                                   new - fuel_r(ed["fuel"][idx]),
+                                   lo, hi, default)
+        elif kind == "planet":
+            self._ed_resize_planet(
+                ed, idx, new - planet_true_r(ed["planets"][idx]))
+        else:
+            self._ed_resize_wormhole(ed, idx,
+                                     new - wormhole_r(
+                                         ed["wormholes"][idx]))
+
+    def _ed_size_changed(self):
+        tgt = self._ed_size_target()
+        if tgt is None:
+            return
+        try:
+            v = float(self.ed_size.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            # not a number, or inf/nan: they parse as floats but are
+            # not radii, so reject them like any bad text - and put
+            # the real value back right away instead of leaving the
+            # bad text until focus leaves
+            self.ed_size.config(state="normal")
+            self.ed_size.delete(0, "end")
+            self.ed_size.insert(0, "%g" % self._ed_size_get(tgt))
+            return
+        lo, hi, default = tgt[2], tgt[3], tgt[4]
+        new = _clamp_r(v, lo, hi, default)
+        # the box shows "%g" of the true radius, so a value nobody
+        # touched parses back to the displayed figure, not the exact
+        # float (a shaped planet's true radius is the bounding radius
+        # of its 2-decimal offsets, e.g. 30.01666 shown as 30.0167).
+        # Only resize when the clamped value differs from what the
+        # box displays - otherwise every save/playtest would
+        # "correct" the planet and re-round its vertices.
+        shown = float("%g" % self._ed_size_get(tgt))
+        if new == shown:
+            return
+        self.ed_push_undo()
+        self._ed_size_set(tgt, new)
+        self.ed_dirty = True
+
+    def _ed_sync_size_box(self):
+        """Show the selected object's radius in the Size box
+        (called on every editor redraw, like the speed boxes).
+        No size target: greyed out and blank; a box the user is
+        typing in is left alone."""
+        tgt = self._ed_size_target()
+        if tgt is None:
+            self.ed_size.config(state="normal")
+            if self.root.focus_get() is not self.ed_size:
+                self.ed_size.delete(0, "end")
+            self.ed_size.config(state="disabled")
+            return
+        self.ed_size.config(state="normal")
+        if self.root.focus_get() is self.ed_size:
+            return   # don't fight the user's typing
+        val = self._ed_size_get(tgt)
+        try:
+            cur = float(self.ed_size.get())
+        except Exception:
+            cur = None
+        if cur is None or abs(cur - val) > 1e-9:
+            self.ed_size.delete(0, "end")
+            self.ed_size.insert(0, "%g" % val)
+
     # ---------------------------------------------------------------
     # Editor undo / redo (Ctrl+Z / Ctrl+Y): snapshots of the editor
     # dict's content keys. A press or wheel turn that changes nothing
@@ -6674,6 +7063,157 @@ class OrbitalGame:
         self._ed_restore(self._ed_redo.pop())
         self.message = "Redone."
 
+    @staticmethod
+    def _ed_rotate_mover(mv, deg):
+        """Rotate a mover's motion by deg degrees (positive =
+        clockwise on screen): an orbit's phase advances by the
+        angle, so the item rides along its orbit; a path's
+        waypoints rotate around the path centroid. The stored x/y
+        is re-synced to the new t=0 position, so deleting the
+        motion later leaves the item where the rotation put it.
+        The phase is wrapped to [-pi, pi] so it survives a share
+        code round-trip (codes clamp phases to [-7, 7])."""
+        if "path" in mv:
+            pth = mv["path"]
+            cx, cy = barrier_centroid(pth["pts"])
+            pth["pts"] = rotate_poly(pth["pts"], cx, cy, deg)
+        elif "orbit" in mv:
+            orb = mv["orbit"]
+            orb["phase"] = round(
+                (orb["phase"] + math.radians(deg) + math.pi)
+                % (2.0 * math.pi) - math.pi, 4)
+        else:
+            return
+        nx, ny = mover_at(mv, 0.0)
+        mv["x"], mv["y"] = round(nx, 1), round(ny, 1)
+
+    def _ed_rotate_wormhole(self, ed, wi, deg):
+        """Rotate a wormhole pair by deg around the pair's midpoint:
+        each mouth's motion turns with it - an orbit's center turns
+        around the midpoint and its phase advances, a path's
+        waypoints turn around the midpoint - so the pair stays
+        coherent at every mission time."""
+        w = ed["wormholes"][wi]
+        ax, ay, bx, by = _wormhole_base(w)
+        mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+        if not isinstance(w, dict):
+            nax, nay = rotate_poly([[ax, ay]], mx, my, deg)[0]
+            nbx, nby = rotate_poly([[bx, by]], mx, my, deg)[0]
+            ed["wormholes"][wi] = [round(nax), round(nay),
+                                   round(nbx), round(nby)]
+            return
+        for key in ("a", "b"):
+            mv = w[key]
+            if "path" in mv:
+                pth = mv["path"]
+                pth["pts"] = rotate_poly(pth["pts"], mx, my, deg)
+                nx, ny = mover_at(mv, 0.0)
+                mv["x"], mv["y"] = round(nx, 1), round(ny, 1)
+            elif "orbit" in mv:
+                orb = mv["orbit"]
+                ncx, ncy = rotate_poly([[orb["cx"], orb["cy"]]],
+                                       mx, my, deg)[0]
+                orb["cx"], orb["cy"] = round(ncx, 1), round(ncy, 1)
+                orb["phase"] = round(
+                    (orb["phase"] + math.radians(deg) + math.pi)
+                    % (2.0 * math.pi) - math.pi, 4)
+                nx, ny = mover_at(mv, 0.0)
+                mv["x"], mv["y"] = round(nx, 1), round(ny, 1)
+            else:
+                nx, ny = rotate_poly([[mv["x"], mv["y"]]],
+                                     mx, my, deg)[0]
+                mv["x"], mv["y"] = round(nx, 1), round(ny, 1)
+
+    def _ed_rotate_at(self, gx, gy, deg):
+        """Rotate the rotatable object under (gx, gy) by deg: a
+        shaped planet first (it beats a barrier under it), then a
+        barrier, then a wormhole pair (turns around its midpoint),
+        then any core, fuel, pad, dock or round planet with an
+        orbit or a path (the motion turns: an orbit's phase
+        advances, a path's waypoints turn around the path
+        centroid). A still round planet or a still pickup, pad or
+        dock under the click gets the no-op hint instead - and
+        only when nothing rotatable is there. Returns True when
+        something rotated or the hint was shown."""
+        ed = self.editor
+        for i, pl in enumerate(ed["planets"]):
+            if "shape" not in pl:
+                continue
+            pts = shape_abs_points(pl["x"], pl["y"], pl["shape"])
+            if point_in_polygon(gx, gy, pts):
+                pl["shape"] = rotate_poly(pl["shape"], 0, 0, deg)
+                ed["sel"] = ("planet", i)
+                self.ed_dirty = True
+                return True
+        for bi, poly in enumerate(ed["barriers"]):
+            pts = poly["poly"] if isinstance(poly, dict) else poly
+            if point_in_polygon(gx, gy, pts):
+                cx, cy = barrier_centroid(pts)
+                new_pts = rotate_poly(pts, cx, cy, deg)
+                if isinstance(poly, dict):
+                    poly["poly"] = new_pts
+                else:
+                    ed["barriers"][bi] = new_pts
+                ed["sel"] = ("barrier", bi)
+                self.ed_dirty = True
+                return True
+        for wi, w in enumerate(ed["wormholes"]):
+            ax, ay, bx, by = _wormhole_base(w)
+            wr = max(20, wormhole_r(w) + 3)
+            if math.hypot(gx - ax, gy - ay) <= wr or \
+                    math.hypot(gx - bx, gy - by) <= wr:
+                self._ed_rotate_wormhole(ed, wi, deg)
+                ed["sel"] = ("wormhole", wi)
+                self.ed_dirty = True
+                return True
+        hint = None
+        for key, lst, get_r in (("core", ed["cores"], core_r),
+                                ("fuel", ed["fuel"], fuel_r)):
+            for i, entry in enumerate(lst):
+                ex, ey = _pickup_pos(entry, 0.0)
+                if math.hypot(gx - ex, gy - ey) > max(14, get_r(entry)):
+                    continue
+                if isinstance(entry, dict) and \
+                        ("orbit" in entry or "path" in entry):
+                    self._ed_rotate_mover(entry, deg)
+                    ed["sel"] = (key, i)
+                    self.ed_dirty = True
+                    return True
+                hint = "still"
+        for key, lst in (("start", ed["starts"]),
+                         ("target", ed["targets"])):
+            for i, mv in enumerate(lst):
+                mx, my = mover_xy(mv)
+                rad = max(16, pad_r(mv) + 4) if key == "start" \
+                    else dock_r(mv) + 4
+                if math.hypot(gx - mx, gy - my) > rad:
+                    continue
+                if "orbit" in mv or "path" in mv:
+                    self._ed_rotate_mover(mv, deg)
+                    ed["sel"] = (key, i)
+                    self.ed_dirty = True
+                    return True
+                hint = "still"
+        for i, pl in enumerate(ed["planets"]):
+            if "shape" in pl:
+                continue
+            if math.hypot(gx - pl["x"], gy - pl["y"]) > pl["r"]:
+                continue
+            if "orbit" in pl or "path" in pl:
+                self._ed_rotate_mover(pl, deg)
+                ed["sel"] = ("planet", i)
+                self.ed_dirty = True
+                return True
+            hint = "planet"
+        if hint == "planet":
+            self.message = "Only shaped planets and barriers rotate."
+        elif hint == "still":
+            self.message = "That item has nothing to rotate."
+        else:
+            return False
+        self.ed_dirty = True
+        return True
+
     def ed_press(self, gx, gy, shift=False):
         """One editor click: snapshot first, run the tool, and push
         the snapshot when the content actually changed. The speed
@@ -6690,6 +7230,7 @@ class OrbitalGame:
         self._ed_push_if_changed(before)
         self._ed_sync_speed_boxes()
         self._ed_sync_pulse_box()
+        self._ed_sync_size_box()
 
     def _ed_press_inner(self, gx, gy, shift=False):
         ed = self.editor
@@ -6713,7 +7254,7 @@ class OrbitalGame:
                     return
             for si, st in enumerate(ed["starts"]):
                 sx, sy = mover_xy(st)
-                if math.hypot(gx - sx, gy - sy) <= 16:
+                if math.hypot(gx - sx, gy - sy) <= max(16, pad_r(st) + 4):
                     ed["sel"] = ("start", si)
                     ed["motion_sel"] = ("mover", ("start", si))
                     ed["drag"] = ("start", si)
@@ -6721,7 +7262,7 @@ class OrbitalGame:
                     return
             for ti, tg in enumerate(ed["targets"]):
                 tx, ty = mover_xy(tg)
-                if math.hypot(gx - tx, gy - ty) <= DOCK_RADIUS + 4:
+                if math.hypot(gx - tx, gy - ty) <= dock_r(tg) + 4:
                     ed["sel"] = ("target", ti)
                     ed["motion_sel"] = ("mover", ("target", ti))
                     ed["drag"] = ("target", ti)
@@ -6729,7 +7270,7 @@ class OrbitalGame:
                     return
             for i, cr in enumerate(ed["cores"]):
                 cx, cy = mover_xy(cr)
-                if math.hypot(gx - cx, gy - cy) <= 14:
+                if math.hypot(gx - cx, gy - cy) <= max(14, core_r(cr)):
                     ed["sel"] = ("core", i)
                     ed["motion_sel"] = ("core", i)
                     ed["drag"] = ("core", i)
@@ -6737,7 +7278,7 @@ class OrbitalGame:
                     return
             for i, fu in enumerate(ed["fuel"]):
                 fx, fy = mover_xy(fu)
-                if math.hypot(gx - fx, gy - fy) <= 14:
+                if math.hypot(gx - fx, gy - fy) <= max(14, fuel_r(fu)):
                     ed["sel"] = ("fuel", i)
                     ed["motion_sel"] = ("fuel", i)
                     ed["drag"] = ("fuel", i)
@@ -6746,9 +7287,9 @@ class OrbitalGame:
             for i, w in enumerate(ed["wormholes"]):
                 ax, ay, bx, by = _wormhole_base(w)
                 mouth = None
-                if math.hypot(gx - ax, gy - ay) <= 20:
+                if math.hypot(gx - ax, gy - ay) <= max(20, wormhole_r(w) + 3):
                     mouth = "a"
-                elif math.hypot(gx - bx, gy - by) <= 20:
+                elif math.hypot(gx - bx, gy - by) <= max(20, wormhole_r(w) + 3):
                     mouth = "b"
                 if mouth is not None:
                     ed["sel"] = ("wormhole", i)
@@ -6768,6 +7309,13 @@ class OrbitalGame:
             ed["motion_sel"] = None
             ed["drag"] = None
             self.ed_dirty = True
+            return
+        if tool == "rotate":
+            # rotate whatever is under the click around its center:
+            # +15 deg a click, Shift reverses; a still circle has
+            # no orientation, so it is a no-op with a hint
+            deg = -15.0 if shift else 15.0
+            self._ed_rotate_at(gx, gy, deg)
             return
         if tool == "planet":
             for i, p in enumerate(ed["planets"]):
@@ -6818,14 +7366,18 @@ class OrbitalGame:
                                               len(ed["targets"]) - 1))
         elif tool == "core":
             if len(ed["cores"]) < 24:
-                if _near_wormhole(gx, gy, ed["wormholes"], dist=41.0):
+                need = _wormhole_pickup_need(gx, gy, ed["wormholes"],
+                                             CORE_RADIUS)
+                if need is not None:
                     # a core that close to a mouth is uncollectable -
-                    # the warp (17 px) swallows the ship before it can
-                    # reach the core (19 px). The check is against the
-                    # mouths' current position; a moving mouth may
-                    # still sweep past it later.
+                    # the warp swallows the ship before it can reach
+                    # the core. The gap must exceed wormhole_r +
+                    # core_r + 5 px (41 px at the default sizes).
+                    # The check is against the mouths' current
+                    # position; a moving mouth may still sweep past
+                    # it later.
                     self.message = ("Too close to a wormhole mouth - "
-                                    "cores need 41 px of room.")
+                                    f"cores need {need:.0f} px of room.")
                 else:
                     ed["cores"].append([round(gx), round(gy)])
         elif tool == "fuel":
@@ -6836,13 +7388,15 @@ class OrbitalGame:
                     self.ed_dirty = True
                     return
             if len(ed["fuel"]) < FUEL_MAX:
-                if _near_wormhole(gx, gy, ed["wormholes"], dist=41.0):
+                need = _wormhole_pickup_need(gx, gy, ed["wormholes"],
+                                             FUEL_RADIUS)
+                if need is not None:
                     # a canister that close to a mouth is
-                    # uncollectable - the warp (17 px) swallows the
-                    # ship before it can reach the fuel (19 px),
-                    # the same rule the Core tool enforces.
+                    # uncollectable - the warp swallows the ship
+                    # before it can reach the fuel, the same rule
+                    # the Core tool enforces.
                     self.message = ("Too close to a wormhole mouth - "
-                                    "fuel needs 41 px of room.")
+                                    f"fuel needs {need:.0f} px of room.")
                 else:
                     ed["fuel"].append([round(gx), round(gy)])
         elif tool == "shape":
@@ -7720,9 +8274,19 @@ class OrbitalGame:
         r = max(math.hypot(dx, dy) for dx, dy in offsets)
         if r < 12:
             return   # too small to fly around
+        if r > PLANET_R_MAX:
+            # scale the whole polygon down uniformly about its
+            # centroid so the bounding radius is the cap: the
+            # stored "r" was clamped but the offsets were not,
+            # so a big drawn shape used to bypass the cap
+            # entirely (true radius 334 with r stored as 100)
+            f = PLANET_R_MAX / r
+            offsets = [[round(dx * f, 1), round(dy * f, 1)]
+                       for dx, dy in offsets]
+            r = PLANET_R_MAX
         n = len(ed["planets"])
         ed["planets"].append(
-            {"x": round(cx), "y": round(cy), "r": round(min(r, 70.0)),
+            {"x": round(cx), "y": round(cy), "r": round(min(r, 100.0)),
              "color": PLANET_COLORS[n % len(PLANET_COLORS)],
              "label": f"S{n + 1}", "shape": offsets})
         ed["sel"] = ("planet", n)
@@ -8060,6 +8624,70 @@ class OrbitalGame:
             pu["on"] = round(max(0.5, min(pu["period"],
                                           pu["on"] + direction * 0.5)), 1)
 
+    def _ed_resize_planet(self, ed, idx, delta):
+        """Resize a planet in place by delta px, clamped to
+        [PLANET_R_MIN, PLANET_R_MAX]. A shaped planet scales its
+        shape offsets about the center, so the polygon grows with
+        the radius; a round planet just gets a new "r"."""
+        pl = ed["planets"][idx]
+        if pl.get("shape"):
+            cur = planet_true_r(pl)
+            new = _clamp_r(cur + delta, PLANET_R_MIN, PLANET_R_MAX, cur)
+            if new == cur:
+                return
+            factor = new / cur
+            pl["shape"] = [[round(dx * factor, 1),
+                            round(dy * factor, 1)]
+                           for dx, dy in pl["shape"]]
+            pl["r"] = round(new)
+        else:
+            pl["r"] = _clamp_r(pl["r"] + delta, PLANET_R_MIN,
+                               PLANET_R_MAX, pl["r"])
+
+    def _ed_resize_mover(self, mv, delta, lo, hi, default):
+        """Resize a pad/dock mover dict in place by delta px,
+        clamped to [lo, hi]; "r" is dropped when it returns to
+        the default, so a default-size object stays plain."""
+        cur = mv.get("r", default) if isinstance(mv, dict) else default
+        new = _clamp_r(cur + delta, lo, hi, default)
+        if isinstance(mv, dict):
+            if new == default:
+                mv.pop("r", None)
+            else:
+                mv["r"] = new
+
+    def _ed_resize_pickup(self, lst, idx, delta, lo, hi, default):
+        """Resize a core/fuel entry in place by delta px, clamped
+        to [lo, hi]. A plain (x, y) entry becomes a dict first;
+        "r" is dropped when it returns to the default."""
+        entry = lst[idx]
+        if not isinstance(entry, dict):
+            entry = {"x": entry[0], "y": entry[1]}
+            lst[idx] = entry
+        cur = entry.get("r", default)
+        new = _clamp_r(cur + delta, lo, hi, default)
+        if new == default:
+            entry.pop("r", None)
+        else:
+            entry["r"] = new
+
+    def _ed_resize_wormhole(self, ed, idx, delta):
+        """Resize a wormhole pair in place by delta px, clamped to
+        the wormhole bounds. A plain 4-tuple becomes a per-mouth
+        dict first; "r" is dropped when it returns to the default."""
+        w = ed["wormholes"][idx]
+        if not isinstance(w, dict):
+            ax, ay, bx, by = w
+            w = {"a": {"x": ax, "y": ay}, "b": {"x": bx, "y": by}}
+            ed["wormholes"][idx] = w
+        cur = w.get("r", WORMHOLE_RADIUS)
+        new = _clamp_r(cur + delta, WORMHOLE_R_MIN, WORMHOLE_R_MAX,
+                       WORMHOLE_RADIUS)
+        if new == WORMHOLE_RADIUS:
+            w.pop("r", None)
+        else:
+            w["r"] = new
+
     def ed_wheel(self, gx, gy, direction, shift=False):
         """One editor wheel turn: same snapshot rule as a press."""
         if self.editor is None:
@@ -8068,10 +8696,77 @@ class OrbitalGame:
         self._ed_wheel_inner(gx, gy, direction, shift)
         self._ed_push_if_changed(before)
 
+    def _ed_wheel_resize(self, gx, gy, direction, shift=False):
+        """Sel-tool wheel over a pad, dock, core, fuel canister or
+        wormhole mouth resizes it (up bigger, down smaller, 2 px a
+        turn, Shift = 10 px). Returns True when something resized.
+        Runs before the planet hit-test, so a resizable object
+        sitting inside a planet still takes the wheel."""
+        ed = self.editor
+        step = 10 if shift else 2
+        for key, lst, lo, hi, default, get_r in (
+                ("start", ed["starts"], PAD_R_MIN, PAD_R_MAX,
+                 PAD_RADIUS, pad_r),
+                ("target", ed["targets"], DOCK_R_MIN, DOCK_R_MAX,
+                 DOCK_RADIUS, dock_r)):
+            for mi, mv in enumerate(lst):
+                mx, my = mover_xy(mv)
+                if math.hypot(gx - mx, gy - my) > get_r(mv) + 4:
+                    continue
+                ed["sel"] = (key, mi)
+                ed["motion_sel"] = ("mover", (key, mi))
+                self._ed_resize_mover(mv, direction * step,
+                                      lo, hi, default)
+                self.ed_dirty = True
+                return True
+        for key, lst, lo, hi, default, get_r in (
+                ("core", ed["cores"], CORE_R_MIN, CORE_R_MAX,
+                 CORE_RADIUS, core_r),
+                ("fuel", ed["fuel"], FUEL_R_MIN, FUEL_R_MAX,
+                 FUEL_RADIUS, fuel_r)):
+            for mi, entry in enumerate(lst):
+                ex, ey = _pickup_pos(entry, 0.0)
+                if math.hypot(gx - ex, gy - ey) > max(14, get_r(entry)):
+                    continue
+                ed["sel"] = (key, mi)
+                ed["motion_sel"] = (key, mi)
+                self._ed_resize_pickup(lst, mi, direction * step,
+                                       lo, hi, default)
+                self.ed_dirty = True
+                return True
+        for wi, w in enumerate(ed["wormholes"]):
+            ax, ay, bx, by = _wormhole_base(w)
+            wr = max(20, wormhole_r(w) + 3)
+            if math.hypot(gx - ax, gy - ay) > wr \
+                    and math.hypot(gx - bx, gy - by) > wr:
+                continue
+            ed["sel"] = ("wormhole", wi)
+            ed["motion_sel"] = ("wormhole", (wi, "a"))
+            self._ed_resize_wormhole(ed, wi, direction * step)
+            self.ed_dirty = True
+            return True
+        return False
+
     def _ed_wheel_inner(self, gx, gy, direction, shift=False):
         ed = self.editor
         if ed is None:
             return
+        if self.ed_tool.get() == "rotate":
+            # the wheel over a shaped planet or barrier rotates it:
+            # up +15 deg, down -15 deg, Shift reverses
+            deg = -15.0 if shift else 15.0
+            if direction < 0:
+                deg = -deg
+            self._ed_rotate_at(gx, gy, deg)
+            return
+        if self.ed_tool.get() == "select":
+            # a resizable object under the wheel takes it first, even
+            # when it sits inside a planet: the planet hit-test below
+            # used to swallow the wheel (and the resize block was
+            # guarded by `target is None`), so a core on a planet's
+            # disc could never be resized
+            if self._ed_wheel_resize(gx, gy, direction, shift):
+                return
         target = None
         for i, p in enumerate(ed["planets"]):
             if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 6:
@@ -8080,9 +8775,13 @@ class OrbitalGame:
                 ed["motion_sel"] = ("planet", i)
                 break
         if target is None:
-            # no planet under the wheel: the pad and the dock take
-            # the wheel for their own orbit/path
+            # no planet under the wheel: the pad, dock, core, fuel
+            # and wormhole resize already ran above (Sel tool), so
+            # what is left here is the orbit/path/pulse wheel for
+            # movers and barriers
             tool = self.ed_tool.get()
+            # the pad and the dock take the wheel for their own
+            # orbit/path
             for key, lst, rad in (("start", ed["starts"], 16),
                                   ("target", ed["targets"],
                                    DOCK_RADIUS + 4)):
@@ -8286,13 +8985,14 @@ class OrbitalGame:
             scaled = [[dx * factor, dy * factor]
                       for (dx, dy) in target["shape"]]
             r = max(math.hypot(dx, dy) for dx, dy in scaled)
-            if 12.0 <= r <= 70.0:
+            if PLANET_R_MIN <= r <= PLANET_R_MAX:
                 target["shape"] = [[round(dx, 1), round(dy, 1)]
                                    for (dx, dy) in scaled]
                 target["r"] = round(r)
             self.ed_dirty = True
             return
-        target["r"] = max(12, min(70, target["r"] + direction * 2))
+        target["r"] = max(PLANET_R_MIN, min(PLANET_R_MAX,
+                                            target["r"] + direction * 2))
         self.ed_dirty = True
 
     def draw_editor(self):
@@ -8317,6 +9017,7 @@ class OrbitalGame:
             self.ed_save_btn.config(text=save_txt)
         self._ed_sync_speed_boxes()
         self._ed_sync_pulse_box()
+        self._ed_sync_size_box()
         self.ed_core_order_var.set(bool(ed.get("core_order", False)))
         c = self.canvas
         X = self.X
@@ -8331,6 +9032,7 @@ class OrbitalGame:
                           fill=col, outline="")
         for wi, w in enumerate(ed["wormholes"]):
             ax, ay, bx, by = _wormhole_base(w)
+            wr = wormhole_r(w) + 3
             for mouth, (wx, wy) in (("a", (ax, ay)), ("b", (bx, by))):
                 warp = COLORS["warp"]
                 mv = w.get(mouth) if isinstance(w, dict) else None
@@ -8339,8 +9041,8 @@ class OrbitalGame:
                     if (now + pu.get("phase", 0.0)) \
                             % pu.get("period", 4.0) >= pu.get("on", 2.0):
                         warp = _blend(warp, "#0b1020", 0.65)
-                c.create_oval(X(wx - 20), X(wy - 20), X(wx + 20),
-                              X(wy + 20), outline=warp, width=2)
+                c.create_oval(X(wx - wr), X(wy - wr), X(wx + wr),
+                              X(wy + wr), outline=warp, width=2)
                 c.create_oval(X(wx - 4), X(wy - 4), X(wx + 4), X(wy + 4),
                               fill=warp, outline="")
                 if ed.get("orbit_wormhole") == (wi, mouth) \
@@ -8593,13 +9295,14 @@ class OrbitalGame:
                 if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
                         >= pu.get("on", 2.0):
                     pad_col = _blend(pad_col, "#0b1020", 0.65)
-            c.create_oval(X(sx - 12), X(sy - 12), X(sx + 12), X(sy + 12),
+            pr = pad_r(st)
+            c.create_oval(X(sx - pr), X(sy - pr), X(sx + pr), X(sy + pr),
                           outline=pad_col, width=2)
             label = "PAD" if len(ed["starts"]) == 1 else f"PAD {si + 1}"
             parts = _ed_motion_parts(st)
             if parts:
                 label += " - " + " - ".join(parts)
-            c.create_text(X(sx), X(sy + 24),
+            c.create_text(X(sx), X(sy + pr + 12),
                           text=label,
                           fill=COLORS["dim"],
                           font=("Consolas", self.FS(9)))
@@ -8611,8 +9314,9 @@ class OrbitalGame:
                 if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
                         >= pu.get("on", 2.0):
                     dock_col = _blend(dock_col, "#0b1020", 0.65)
-            c.create_oval(X(tx - DOCK_RADIUS), X(ty - DOCK_RADIUS),
-                          X(tx + DOCK_RADIUS), X(ty + DOCK_RADIUS),
+            dr = dock_r(tg)
+            c.create_oval(X(tx - dr), X(ty - dr),
+                          X(tx + dr), X(ty + dr),
                           outline=dock_col, width=3)
             c.create_oval(X(tx - 5), X(ty - 5), X(tx + 5), X(ty + 5),
                           fill=dock_col, outline="")
@@ -8621,7 +9325,7 @@ class OrbitalGame:
             parts = _ed_motion_parts(tg)
             if parts:
                 label += " - " + " - ".join(parts)
-            c.create_text(X(tx), X(ty + DOCK_RADIUS + 14),
+            c.create_text(X(tx), X(ty + dr + 14),
                           text=label,
                           fill=COLORS["station"],
                           font=("Consolas", self.FS(9)))
@@ -8680,8 +9384,10 @@ class OrbitalGame:
                 if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
                         >= pu.get("on", 2.0):
                     core_col = _blend(core_col, "#0b1020", 0.65)
-            c.create_polygon(X(cx), X(cy - 8), X(cx + 6), X(cy), X(cx),
-                             X(cy + 8), X(cx - 6), X(cy),
+            cs = core_r(entry) / CORE_RADIUS
+            c.create_polygon(X(cx), X(cy - 8 * cs), X(cx + 6 * cs),
+                             X(cy), X(cx), X(cy + 8 * cs),
+                             X(cx - 6 * cs), X(cy),
                              fill=core_col, outline="")
             if ed.get("core_order"):
                 c.create_text(X(cx), X(cy), text=str(i + 1),
@@ -8700,9 +9406,12 @@ class OrbitalGame:
                 if (now + pu.get("phase", 0.0)) % pu.get("period", 4.0) \
                         >= pu.get("on", 2.0):
                     fuel_col = _blend(fuel_col, "#0b1020", 0.65)
-            c.create_rectangle(X(fx - 8), X(fy - 8), X(fx + 8), X(fy + 8),
+            fs = fuel_r(entry) / FUEL_RADIUS
+            c.create_rectangle(X(fx - 8 * fs), X(fy - 8 * fs),
+                               X(fx + 8 * fs), X(fy + 8 * fs),
                                outline=fuel_col, width=2)
-            c.create_rectangle(X(fx - 3), X(fy - 3), X(fx + 3), X(fy + 3),
+            c.create_rectangle(X(fx - 3 * fs), X(fy - 3 * fs),
+                               X(fx + 3 * fs), X(fy + 3 * fs),
                                fill=fuel_col, outline="")
             parts = _ed_motion_parts(entry)
             if parts:
@@ -8716,32 +9425,37 @@ class OrbitalGame:
             kind, sidx = sel
             if kind == "start" and sidx < len(ed["starts"]):
                 mx, my = mover_xy(ed["starts"][sidx])
-                c.create_oval(X(mx - 26), X(my - 26), X(mx + 26),
-                              X(my + 26), outline=COLORS["probe"],
+                sr = pad_r(ed["starts"][sidx]) + 14
+                c.create_oval(X(mx - sr), X(my - sr), X(mx + sr),
+                              X(my + sr), outline=COLORS["probe"],
                               width=1, dash=(3, 3))
             elif kind == "target" and sidx < len(ed["targets"]):
                 mx, my = mover_xy(ed["targets"][sidx])
-                c.create_oval(X(mx - DOCK_RADIUS - 6),
-                              X(my - DOCK_RADIUS - 6),
-                              X(mx + DOCK_RADIUS + 6),
-                              X(my + DOCK_RADIUS + 6),
+                sr = dock_r(ed["targets"][sidx]) + 6
+                c.create_oval(X(mx - sr),
+                              X(my - sr),
+                              X(mx + sr),
+                              X(my + sr),
                               outline=COLORS["probe"], width=1,
                               dash=(3, 3))
             elif kind == "core" and sidx < len(ed["cores"]):
                 cx, cy = _pickup_pos(ed["cores"][sidx], 0.0)
-                c.create_oval(X(cx - 14), X(cy - 14), X(cx + 14),
-                              X(cy + 14), outline=COLORS["probe"],
+                sr = max(14, core_r(ed["cores"][sidx]))
+                c.create_oval(X(cx - sr), X(cy - sr), X(cx + sr),
+                              X(cy + sr), outline=COLORS["probe"],
                               width=1, dash=(3, 3))
             elif kind == "fuel" and sidx < len(ed["fuel"]):
                 fx, fy = _pickup_pos(ed["fuel"][sidx], 0.0)
-                c.create_oval(X(fx - 14), X(fy - 14), X(fx + 14),
-                              X(fy + 14), outline=COLORS["probe"],
+                sr = max(14, fuel_r(ed["fuel"][sidx]))
+                c.create_oval(X(fx - sr), X(fy - sr), X(fx + sr),
+                              X(fy + sr), outline=COLORS["probe"],
                               width=1, dash=(3, 3))
             elif kind == "wormhole" and sidx < len(ed["wormholes"]):
                 ax, ay, bx, by = _wormhole_base(ed["wormholes"][sidx])
+                sr = max(26, wormhole_r(ed["wormholes"][sidx]) + 9)
                 for (wx, wy) in ((ax, ay), (bx, by)):
-                    c.create_oval(X(wx - 26), X(wy - 26), X(wx + 26),
-                                  X(wy + 26), outline=COLORS["probe"],
+                    c.create_oval(X(wx - sr), X(wy - sr), X(wx + sr),
+                                  X(wy + sr), outline=COLORS["probe"],
                                   width=1, dash=(3, 3))
             elif kind == "barrier" and sidx < len(ed["barriers"]):
                 pts = _barrier_poly(ed["barriers"][sidx])
@@ -8825,6 +9539,27 @@ def _near_wormhole(x, y, wormholes, dist=40.0):
     return any(math.hypot(x - mx, y - my) < dist
                for (ax, ay, bx, by) in wormholes_at(wormholes, 0.0)
                for (mx, my) in ((ax, ay), (bx, by)))
+
+
+def _wormhole_pickup_need(x, y, wormholes, pickup_r):
+    """The clearance a pickup of radius pickup_r needs from a
+    wormhole mouth, or None when it is clear: a ship must reach the
+    pickup without entering the warp, so the gap must exceed
+    wormhole_r + pickup_r + 5 px, per mouth (41 px at the default
+    sizes). Moving pairs are checked at their stored (t=0) mouths.
+    Returns the largest required gap among the offending mouths,
+    for the refusal message. The Random generator does NOT use
+    this: it only builds default-size objects, so its fixed 40 px
+    fairness rule stays as it is."""
+    need = None
+    for w, (ax, ay, bx, by) in zip(wormholes,
+                                   wormholes_at(wormholes, 0.0)):
+        req = wormhole_r(w) + pickup_r + 5
+        for mx, my in ((ax, ay), (bx, by)):
+            if math.hypot(x - mx, y - my) < req:
+                if need is None or req > need:
+                    need = req
+    return need
 
 
 def _cores_on_detour(pts_b, planets, start, station, pts_a, fracs,
