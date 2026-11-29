@@ -2282,16 +2282,18 @@ EDITOR_HELP_TEXT = (
     "on and off (2 seconds on, 2 off by default) - wheel "
     "over a pulsing planet = on-time, Shift+wheel = cycle "
     "length. "
-    "Orbit spd and Path spd boxes set the speed of the "
+    "Orbit and Path boxes set the speed of the "
     "selected planet or the pad/dock - the wheel does the "
     "same thing, hovered over the thing with the Orbit or "
     "Path tool active. "
     "Rotate tool: click a shaped planet, a barrier, a wormhole, "
-    "or anything with an orbit or a path to turn it 15 degrees "
-    "(Shift+click turns it back); the wheel over one does the "
-    "same. A wormhole pair turns around its middle; an orbit or "
-    "path turns around its own center. Round planets and still "
-    "cores, fuel, pads and docks have nothing to rotate. "
+    "or anything with an orbit or a path to turn it by the "
+    "Deg box (15 degrees by default; Shift+click turns "
+    "it back); the wheel over one does the same. A wormhole "
+    "pair turns around its middle; an orbit or path turns "
+    "around its own center; a still core or fuel canister "
+    "swings around the middle of the field. Round planets and "
+    "still pads and docks have nothing to rotate. "
     "Size box: with the Sel tool, the wheel over a pad, dock, "
     "core, fuel canister or wormhole resizes it (Shift+wheel "
     "is 10 px a turn), or type its radius in the box.")
@@ -2620,17 +2622,17 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10))).pack(side="left",
                                                       padx=(2, 4))
         self.ed_sub = tk.Entry(self.ed_sub_row, bg="#16213c",
-                               fg=COLORS["text"], width=4,
+                               fg=COLORS["text"], width=1,
                                insertbackground="#dbe7ff", relief="flat",
                                font=("Consolas", self.FS(10)))
         self.ed_sub.pack(side="left", fill="x", expand=True, padx=(0, 4))
         # Orbit / path speeds for the selected planet or the armed
         # pad/dock: the wheel does the same thing, but these boxes
         # show the number and let it be typed in.
-        tk.Label(self.ed_sub_row, text="Orbit spd:", bg="#0b1020",
+        tk.Label(self.ed_sub_row, text="Orbit:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_orbit_spd = tk.Spinbox(
             self.ed_sub_row, from_=-1.5, to=1.5, increment=0.05,
             width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2641,10 +2643,10 @@ class OrbitalGame:
             "<FocusOut>", lambda _e: self._ed_orbit_spd_changed())
         self.ed_orbit_spd.bind(
             "<Return>", lambda _e: self._ed_orbit_spd_changed())
-        tk.Label(self.ed_sub_row, text="Path spd:", bg="#0b1020",
+        tk.Label(self.ed_sub_row, text="Path:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_path_spd = tk.Spinbox(
             self.ed_sub_row, from_=5, to=300, increment=5,
             width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2661,7 +2663,7 @@ class OrbitalGame:
         tk.Label(self.ed_sub_row, text="Pulse:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_pulse = tk.Spinbox(
             self.ed_sub_row, from_=1, to=30, increment=0.5,
             width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2680,7 +2682,7 @@ class OrbitalGame:
         tk.Label(self.ed_sub_row, text="Size:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_size = tk.Spinbox(
             self.ed_sub_row, from_=5, to=100, increment=2,
             width=3, bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2691,6 +2693,24 @@ class OrbitalGame:
             "<FocusOut>", lambda _e: self._ed_size_changed())
         self.ed_size.bind(
             "<Return>", lambda _e: self._ed_size_changed())
+        # Rotate degrees for the Rotate tool: 1..180 deg, 15 by
+        # default. The click and the wheel both turn by this amount
+        # (Shift reverses); the value is a save setting, so it
+        # sticks between sessions.
+        tk.Label(self.ed_sub_row, text="Deg:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(2, 2))
+        self.ed_rotate_deg = tk.Spinbox(
+            self.ed_sub_row, from_=1, to=180, increment=1,
+            width=3, bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)),
+            command=self._ed_rotate_deg_changed)
+        self.ed_rotate_deg.pack(side="left")
+        self.ed_rotate_deg.bind(
+            "<FocusOut>", lambda _e: self._ed_rotate_deg_changed())
+        self.ed_rotate_deg.bind(
+            "<Return>", lambda _e: self._ed_rotate_deg_changed())
         # Numbered cores: when on, cores must be collected in order
         self.ed_core_order_var = tk.BooleanVar(value=False)
         tk.Checkbutton(self.ed_sub_row, text="Numbered cores",
@@ -2700,14 +2720,14 @@ class OrbitalGame:
                        activeforeground=COLORS["text"],
                        font=("Consolas", self.FS(10)),
                        command=self._ed_core_order_toggled).pack(
-                           side="left", padx=(6, 0))
+                           side="left", padx=(2, 0))
         # Time: the flight clock for this level (10-60 s, 25 by
         # default) - it lives here, not on the tools row, because
         # that row is already full at 1x text
         tk.Label(self.ed_sub_row, text="Time:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_time = tk.Spinbox(
             self.ed_sub_row, from_=10, to=60, width=2,
             bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2979,7 +2999,8 @@ class OrbitalGame:
                               "text_scale": 1.0, "orbit_paths": True,
                               "labels": True, "effects": True,
                               "auto_advance": False,
-                              "pause_on_unfocus": True, "grid": False},
+                              "pause_on_unfocus": True, "grid": False,
+                              "rotate_deg": 15},
                  "v": 4}
         try:
             with open(SAVE_FILE, "r", encoding="utf-8") as fh:
@@ -3174,7 +3195,14 @@ class OrbitalGame:
                     "auto_advance": bool(st.get("auto_advance", False)),
                     "pause_on_unfocus": bool(st.get("pause_on_unfocus",
                                                     True)),
-                    "grid": bool(st.get("grid", False))}
+                    "grid": bool(st.get("grid", False)),
+                    "rotate_deg": 15}
+                try:
+                    rd = int(float(st.get("rotate_deg", 15)))
+                except (TypeError, ValueError):
+                    rd = 15
+                out["settings"]["rotate_deg"] = rd \
+                    if 1 <= rd <= 180 else 15
                 if out["settings"]["scale"] not in SCALES:
                     out["settings"]["scale"] = 1.0
                 if out["settings"]["text_scale"] not in TEXT_SCALES:
@@ -6991,6 +7019,52 @@ class OrbitalGame:
             self.ed_size.delete(0, "end")
             self.ed_size.insert(0, "%g" % val)
 
+    def _rotate_deg(self):
+        """The Rotate tool's angle in degrees: the saved setting,
+        clamped to 1..180 (old saves without the key get 15)."""
+        try:
+            v = int(float(self.save["settings"].get("rotate_deg", 15)))
+        except (TypeError, ValueError):
+            v = 15
+        return max(1, min(180, v))
+
+    def _ed_rotate_deg_changed(self):
+        """Commit the Rotate deg box: clamp out-of-range values into
+        1..180 and store the setting, or reset the box to the
+        current value on unparseable/non-finite input (same pattern
+        as the Size box - inf/nan are rejected, not silently
+        defaulted)."""
+        try:
+            v = float(self.ed_rotate_deg.get())
+        except Exception:
+            v = None
+        cur = self._rotate_deg()
+        if v is None or not math.isfinite(v):
+            self.ed_rotate_deg.delete(0, "end")
+            self.ed_rotate_deg.insert(0, "%g" % cur)
+            return
+        new = int(max(1, min(180, v)))
+        if new != cur:
+            self.save["settings"]["rotate_deg"] = new
+            self.store_save()
+        self.ed_rotate_deg.delete(0, "end")
+        self.ed_rotate_deg.insert(0, "%g" % new)
+
+    def _ed_sync_rotate_deg_box(self):
+        """Show the saved Rotate deg in its box (called on every
+        editor redraw, like the other boxes). A box the user is
+        typing in is left alone."""
+        cur = self._rotate_deg()
+        if self.root.focus_get() is self.ed_rotate_deg:
+            return   # don't fight the user's typing
+        try:
+            shown = float(self.ed_rotate_deg.get())
+        except Exception:
+            shown = None
+        if shown is None or shown != cur:
+            self.ed_rotate_deg.delete(0, "end")
+            self.ed_rotate_deg.insert(0, "%g" % cur)
+
     # ---------------------------------------------------------------
     # Editor undo / redo (Ctrl+Z / Ctrl+Y): snapshots of the editor
     # dict's content keys. A press or wheel turn that changes nothing
@@ -7128,10 +7202,11 @@ class OrbitalGame:
         """Rotate the rotatable object under (gx, gy) by deg: a
         shaped planet first (it beats a barrier under it), then a
         barrier, then a wormhole pair (turns around its midpoint),
-        then any core, fuel, pad, dock or round planet with an
-        orbit or a path (the motion turns: an orbit's phase
-        advances, a path's waypoints turn around the path
-        centroid). A still round planet or a still pickup, pad or
+        then any core or fuel (a moving one's motion turns: an
+        orbit's phase advances, a path's waypoints turn around the
+        path centroid; a still one swings around the field center),
+        then any pad, dock or round planet with an orbit or a path
+        (the motion turns). A still round planet or a still pad or
         dock under the click gets the no-op hint instead - and
         only when nothing rotatable is there. Returns True when
         something rotated or the hint was shown."""
@@ -7179,7 +7254,17 @@ class OrbitalGame:
                     ed["sel"] = (key, i)
                     self.ed_dirty = True
                     return True
-                hint = "still"
+                # A still core/fuel swings around the field center.
+                nx, ny = rotate_poly([[ex, ey]], WIDTH / 2,
+                                     HEIGHT / 2, deg)[0]
+                if isinstance(entry, dict):
+                    entry["x"] = round(nx, 1)
+                    entry["y"] = round(ny, 1)
+                else:
+                    lst[i] = [round(nx), round(ny)]
+                ed["sel"] = (key, i)
+                self.ed_dirty = True
+                return True
         for key, lst in (("start", ed["starts"]),
                          ("target", ed["targets"])):
             for i, mv in enumerate(lst):
@@ -7231,6 +7316,7 @@ class OrbitalGame:
         self._ed_sync_speed_boxes()
         self._ed_sync_pulse_box()
         self._ed_sync_size_box()
+        self._ed_sync_rotate_deg_box()
 
     def _ed_press_inner(self, gx, gy, shift=False):
         ed = self.editor
@@ -7311,10 +7397,13 @@ class OrbitalGame:
             self.ed_dirty = True
             return
         if tool == "rotate":
-            # rotate whatever is under the click around its center:
-            # +15 deg a click, Shift reverses; a still circle has
-            # no orientation, so it is a no-op with a hint
-            deg = -15.0 if shift else 15.0
+            # rotate whatever is under the click: the Rotate deg box
+            # sets the angle, Shift reverses; a still core/fuel
+            # swings around the field center, while a still pad,
+            # dock or round planet has no orientation, so it is a
+            # no-op with a hint
+            deg = -float(self._rotate_deg()) if shift \
+                else float(self._rotate_deg())
             self._ed_rotate_at(gx, gy, deg)
             return
         if tool == "planet":
@@ -8753,8 +8842,9 @@ class OrbitalGame:
             return
         if self.ed_tool.get() == "rotate":
             # the wheel over a shaped planet or barrier rotates it:
-            # up +15 deg, down -15 deg, Shift reverses
-            deg = -15.0 if shift else 15.0
+            # up by the Rotate deg box, down the same, Shift reverses
+            deg = -float(self._rotate_deg()) if shift \
+                else float(self._rotate_deg())
             if direction < 0:
                 deg = -deg
             self._ed_rotate_at(gx, gy, deg)
@@ -9018,6 +9108,7 @@ class OrbitalGame:
         self._ed_sync_speed_boxes()
         self._ed_sync_pulse_box()
         self._ed_sync_size_box()
+        self._ed_sync_rotate_deg_box()
         self.ed_core_order_var.set(bool(ed.get("core_order", False)))
         c = self.canvas
         X = self.X
