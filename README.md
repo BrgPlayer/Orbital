@@ -81,8 +81,9 @@ orbytes and probe colors, your achievements, and your settings.)
   cores across all 60 missions).
 - Winning campaign missions earns **orbytes** — more stars and later
   missions pay more (2 to 12 per win), replays included. Missions
-  36-45, 53, and 57 are **Introduction** missions and pay half
-  orbytes. Creating a new custom level costs **200 orbytes**,
+  1, 2, 3, 5, 6, 7, 9, 10, 15, 16, 23, 25, 31, 36-45, 53, and 57
+  are **Intro** missions and pay half orbytes. Creating a new
+  custom level costs **200 orbytes**,
   deleting one refunds **100 orbytes**, and importing a shared level
   costs **200 orbytes** — editing a saved level in place is free.
   Spend them in **Rewards** on new probe colors (red,
@@ -106,8 +107,19 @@ orbytes and probe colors, your achievements, and your settings.)
 - **Editor** lets you build your own missions: place planets (drag to
   move, mouse wheel to resize), start pad, dock, cores, wormholes, and
   fuel canisters, set par and burns, then playtest or save them —
-  saved levels live in the pager after the campaign. The editor opens
-  from your own levels: **My levels** has a **New level** button, or
+  saved levels live in the pager after the campaign. The **Rotate**
+  tool turns a shaped planet or barrier around its centre (15° per
+  click, Shift reverses, mouse wheel also rotates); wormhole pairs
+  turn around their midpoint, and moving items turn along their
+  orbit or path. Cores and fuel rotate in place — the icon turns
+  and the angle is saved with the level. The **Deg** box (1–180,
+  default 15, remembered between sessions) sets how many degrees
+  each turn is. Cores, fuel, wormholes, docks, and pads are
+  resizable: mouse-wheel over one with the Select tool, or type an
+  exact size in the **Size** box (cores/fuel 5–100, wormholes 5–60,
+  docks 10–100, pads 5–60). Planets resize up to r=100, and a shape
+  drawn bigger than the cap finishes at exactly r=100. The editor
+  opens from your own levels: **My levels** has a **New level** button, or
   open a saved level and press **Editor** — it stays greyed out on the
   default missions. Open one of your saved levels and
   press **Delete level (+100 orbytes)** to remove just that one (it
