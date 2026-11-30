@@ -1030,12 +1030,72 @@ def _pickup_rotation(entry):
     return 0.0 if angle >= 360.0 else angle
 
 
+def _core_numbered(entry):
+    """True when a core entry is one of the level's numbered cores:
+    a dict carrying "numbered" as True (legacy) or as an int 1..24.
+    A plain [x, y] list is never numbered, and fuel entries never
+    are."""
+    if not isinstance(entry, dict):
+        return False
+    n = entry.get("numbered")
+    if n is True:
+        return True
+    return isinstance(n, int) and not isinstance(n, bool) \
+        and 1 <= n <= 24
+
+
+def _ordered_core_numbers(entries, core_order):
+    """Display numbers for a level's cores: {index: number} for the
+    cores that must be collected in order. The dict is sorted by
+    number ascending, so its iteration order IS the collection
+    order (flight, _dense_flight and simulate all take the first
+    uncollected entry as the due core). Every core when the level
+    sets core_order (1..N in list order); otherwise only the cores
+    carrying "numbered". A stored int is that core's number; a
+    legacy boolean True takes the next free number in list order;
+    a duplicate int is reassigned to the next free number (the
+    later core in list order loses). Anything else on "numbered"
+    (0, negative, >24, a float, a string) is ignored - the core
+    just collects free."""
+    if core_order:
+        return {i: i + 1 for i in range(len(entries))}
+    numbered = []
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            continue
+        n = e.get("numbered")
+        if n is True:
+            numbered.append((i, None))
+        elif isinstance(n, int) and not isinstance(n, bool) \
+                and 1 <= n <= 24:
+            numbered.append((i, n))
+    resolved = {}
+    used = set()
+    for i, n in numbered:
+        if n is not None and n not in used:
+            resolved[i] = n
+            used.add(n)
+    nxt = 1
+    for i, n in numbered:
+        if i in resolved:
+            continue
+        while nxt in used:
+            nxt += 1
+        resolved[i] = nxt
+        used.add(nxt)
+    return dict(sorted(resolved.items(), key=lambda kv: kv[1]))
+
+
 def _normalize_pickup(entry):
-    """A core/fuel mover with its icon rotation preserved."""
+    """A core/fuel mover with its icon rotation preserved, plus a
+    core's "numbered" value when set (an int 1..24, or legacy
+    True)."""
     mv = normalize_mover(entry)
     angle = _pickup_rotation(entry)
     if angle:
         mv["rotation"] = angle
+    if _core_numbered(entry):
+        mv["numbered"] = entry["numbered"]
     return mv
 
 
@@ -1047,15 +1107,20 @@ def _pickup_copy(entry):
 
 
 def _pickup_out(entry, default=CORE_RADIUS):
-    """A core/fuel entry for a saved level, with non-default size,
-    motion, pulse, and icon rotation preserved."""
+    """A core/fuel entry for a saved level: a plain (x, y) tuple
+    when static, a dict with its orbit/path when it moves. A
+    resized pickup also becomes a dict carrying "r" (omitted when
+    it equals the default, to keep the data clean), and a numbered
+    core becomes a dict carrying "numbered": its stored number
+    (or legacy True)."""
     mv = _normalize_pickup(entry)
     r = mv.get("r")
     if r is not None and r == default:
         r = None
     rotation = mv.get("rotation", 0.0)
+    numbered = _core_numbered(mv)
     if mv.get("orbit") or mv.get("path") or mv.get("pulse") \
-            or r is not None or rotation:
+            or r is not None or rotation or numbered:
         out = {"x": mv["x"], "y": mv["y"]}
         if mv.get("orbit"):
             out["orbit"] = mv["orbit"]
@@ -1067,6 +1132,8 @@ def _pickup_out(entry, default=CORE_RADIUS):
             out["r"] = r
         if rotation:
             out["rotation"] = rotation
+        if numbered:
+            out["numbered"] = mv["numbered"]
         return out
     return (mv["x"], mv["y"])
 
@@ -1994,8 +2061,24 @@ def _code_mover(value, what):
             rotation = round(rotation, 2)
             if rotation and rotation < 360.0:
                 mv["rotation"] = rotation
+        if what.startswith("core") and "numbered" in value:
+            # a core may be one of the level's numbered cores: a
+            # stored number (an int 1..24), or legacy boolean True
+            # (the resolver numbers it in list order); anything
+            # else rejects the code
+            n = value["numbered"]
+            if n is True:
+                mv["numbered"] = True
+            elif n is False:
+                pass  # explicitly unnumbered: accepted, dropped
+            elif isinstance(n, int) and not isinstance(n, bool) \
+                    and 1 <= n <= 24:
+                mv["numbered"] = n
+            else:
+                raise ValueError(what + " numbered must be true or "
+                                 "an integer 1-24")
         if "orbit" in mv or "path" in mv or "pulse" in mv \
-                or "r" in mv or "rotation" in mv:
+                or "r" in mv or "rotation" in mv or "numbered" in mv:
             return mv
         return (mv["x"], mv["y"])
     return _code_point(value, what)
@@ -2256,7 +2339,7 @@ EDITOR_HELP_TEXT = (
     "Select tool: click anything to select it (planet, pad, "
     "dock, core, fuel, wormhole, wall), drag it to move it, "
     "click empty space to deselect, Delete removes it. "
-    "Start and Dock tools add extra pads and docks (up to 4 "
+    "Pad and Dock tools add extra pads and docks (up to 4 "
     "each) - the Probes row below sets how many probes spawn, "
     "how many must dock (probe par), and whether they fly one "
     "at a time or all at once. "
@@ -2303,10 +2386,13 @@ EDITOR_HELP_TEXT = (
     "shape out of the middle of a big one leaves a ring. "
     "Double-click a planet to rename it. "
     "Ctrl+Z undoes the last change, Ctrl+Y redoes it. "
-    "Numbered cores (Description row): when on, cores must "
-    "be collected in order 1, 2, 3 - the number shows on "
-    "each core, and touching one out of order says which "
-    "core comes first. "
+    "Numbered (Probes row): tick it with a core selected and that "
+    "core takes the next number in sequence - numbered cores must "
+    "be collected in that order, the number shows on each one, "
+    "and touching one out of order says which core comes first. "
+    "Number all numbers every core 1, 2, 3 in list order; Clear "
+    "numbers removes all numbering. Cores left unnumbered can be "
+    "collected any time. "
     "Pulse tool: click a planet to make its gravity blink "
     "on and off (2 seconds on, 2 off by default) - wheel "
     "over a pulsing planet = on-time, Shift+wheel = cycle "
@@ -2593,7 +2679,7 @@ class OrbitalGame:
         self.ed_tool.trace_add("write", self._ed_tool_changed)
         for text, tool in (("Sel", "select"), ("Planet", "planet"),
                            ("Shape", "shape"),
-                           ("Start", "start"),
+                           ("Pad", "start"),
                            ("Dock", "target"), ("Core", "core"),
                            ("Fuel", "fuel"),
                            ("Wormhole", "wormhole"), ("Orbit", "orbit"),
@@ -2739,16 +2825,6 @@ class OrbitalGame:
             "<FocusOut>", lambda _e: self._ed_rotate_deg_changed())
         self.ed_rotate_deg.bind(
             "<Return>", lambda _e: self._ed_rotate_deg_changed())
-        # Numbered cores: when on, cores must be collected in order
-        self.ed_core_order_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(self.ed_sub_row, text="Numbered cores",
-                       variable=self.ed_core_order_var, bg="#0b1020",
-                       fg=COLORS["text"], takefocus=0,
-                       selectcolor="#16213c", activebackground="#0b1020",
-                       activeforeground=COLORS["text"],
-                       font=("Consolas", self.FS(10)),
-                       command=self._ed_core_order_toggled).pack(
-                           side="left", padx=(2, 0))
         # Time: the flight clock for this level (10-60 s, 25 by
         # default) - it lives here, not on the tools row, because
         # that row is already full at 1x text
@@ -2778,7 +2854,7 @@ class OrbitalGame:
         tk.Label(self.ed_probe_row, text="Probes:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(2, 2))
+                                                      padx=(0, 2))
         self.ed_probes = tk.Spinbox(
             self.ed_probe_row, from_=1, to=STARTS_MAX, width=3,
             bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2787,7 +2863,7 @@ class OrbitalGame:
         tk.Label(self.ed_probe_row, text="Probe par:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_probe_par = tk.Spinbox(
             self.ed_probe_row, from_=1, to=DOCKS_MAX, width=3,
             bg="#16213c", fg=COLORS["text"], relief="flat",
@@ -2796,7 +2872,7 @@ class OrbitalGame:
         tk.Label(self.ed_probe_row, text="Mode:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
-                                                      padx=(6, 2))
+                                                      padx=(2, 2))
         self.ed_probe_mode = tk.StringVar(value="One at a time")
         self.ed_probe_menu = tk.OptionMenu(
             self.ed_probe_row, self.ed_probe_mode,
@@ -2825,12 +2901,43 @@ class OrbitalGame:
             btn = tk.Button(self.ed_probe_row, text=text, command=cmd,
                             bg="#16213c", fg=COLORS["text"],
                             activebackground="#22335c", relief="flat",
-                            padx=5, pady=3, takefocus=0)
-            btn.pack(side="left", padx=2)
+                            padx=2, pady=3, takefocus=0)
+            btn.pack(side="left", padx=1)
             if text.startswith("Undo"):
                 self.ed_undo_btn = btn
             else:
                 self.ed_redo_btn = btn
+
+        # Per-core numbering: when a core is selected, this
+        # checkbox marks just that core as numbered (it must be
+        # collected in order with the other numbered cores; free
+        # cores collect any time). It lives in the Probes row -
+        # the Description row above it is already full at 1.25x
+        # text. Greyed out unless a core is selected; the state
+        # is synced from the selection on every editor redraw.
+        self.ed_core_num_var = tk.BooleanVar(value=False)
+        self.ed_core_num_chk = tk.Checkbutton(
+            self.ed_probe_row, text="Numbered",
+            variable=self.ed_core_num_var, bg="#0b1020",
+            fg=COLORS["text"], takefocus=0,
+            selectcolor="#16213c", activebackground="#0b1020",
+            activeforeground=COLORS["text"],
+            font=("Consolas", self.FS(10)),
+            command=self._ed_core_numbered_toggled)
+        self.ed_core_num_chk.pack(side="left", padx=(2, 0))
+
+        # Number all / Clear numbers: one tap numbers every core
+        # 1..N in list order, the other strips all numbering (and
+        # clears core_order on an old level that sets it). Same
+        # Probes-row style as the Undo/Redo buttons.
+        for text, cmd in (("Number all", self._ed_number_all_cores),
+                          ("Clear numbers",
+                           self._ed_clear_core_numbers)):
+            btn = tk.Button(self.ed_probe_row, text=text, command=cmd,
+                            bg="#16213c", fg=COLORS["text"],
+                            activebackground="#22335c", relief="flat",
+                            padx=2, pady=3, takefocus=0)
+            btn.pack(side="left", padx=1)
 
         # result overlay (hidden until a run ends)
         self.overlay = tk.Frame(root, bg="#101a30", bd=2, relief="ridge")
@@ -3397,10 +3504,17 @@ class OrbitalGame:
                            for f in lv.get("fuel", [])]
         self.cores = [(mover_at(sp, 0.0)[0], mover_at(sp, 0.0)[1], False)
                       for sp in self.core_specs]
-        # numbered cores: when the level sets core_order, cores must
-        # be collected in order (next_core is the index due next)
+        # numbered cores: when the level sets core_order, every core
+        # must be collected in order; otherwise only the cores the
+        # editor marked numbered are gated, in the order their
+        # stored numbers say (a free core collects any time).
+        # _core_numbers maps a gated core's index to the number
+        # painted on it; next_core is the gated core due next, or
+        # None when all of them are collected.
         self.core_order = bool(lv.get("core_order", False))
-        self.next_core = 0
+        self._core_numbers = _ordered_core_numbers(self.core_specs,
+                                                   self.core_order)
+        self.next_core = next(iter(self._core_numbers), None)
         self._order_nag = None   # last wrong core the message named
         self.fuel = [(mover_at(sp, 0.0)[0], mover_at(sp, 0.0)[1], False)
                      for sp in self.fuel_specs]
@@ -4237,17 +4351,30 @@ class OrbitalGame:
                                     self.clock) \
                     and (x - cx) ** 2 + (y - cy) ** 2 \
                     <= core_r(self.core_specs[i]) ** 2:
-                if self.core_order and i != self.next_core:
-                    # numbered cores come in order: touching a later
-                    # one is not a pickup, just a nudge (once per
-                    # core, so the message doesn't spam every tick)
+                if self.next_core is not None \
+                        and i in self._core_numbers \
+                        and i != self.next_core:
+                    # a numbered core out of turn: not a pickup,
+                    # just a nudge (once per core, so the message
+                    # doesn't spam every tick)
                     if self._order_nag != i:
                         self._order_nag = i
-                        self.message = (f"Collect core {self.next_core + 1} "
-                                        "first.")
+                        self.message = (
+                            "Collect core "
+                            f"{self._core_numbers[self.next_core]} "
+                            "first.")
                     continue
                 self.cores[i] = (cx, cy, True)
-                self.next_core += 1
+                if i == self.next_core:
+                    # the next due core is the uncollected gated
+                    # core with the smallest number, not the next
+                    # one in list order (numbers follow the order
+                    # the cores were numbered in)
+                    rest = sorted(
+                        [j for j in self._core_numbers
+                         if not self.cores[j][2]],
+                        key=lambda j: self._core_numbers[j])
+                    self.next_core = rest[0] if rest else None
                 self._order_nag = None
                 self._bump_stat("cores")
                 self.store_save()
@@ -4968,11 +5095,15 @@ class OrbitalGame:
             self.it_cores.append(c.create_polygon(
                 *[X(v) for pt in pts for v in pt],
                 fill=COLORS["core"], outline=""))
-        # numbered cores: the order number sits on the diamond
+        # numbered cores: the order number sits on the diamond of
+        # a gated core only (every core when core_order is set,
+        # otherwise just the numbered ones)
         self.it_core_nums = []
         for i, (cx, cy, _got) in enumerate(self.cores):
             self.it_core_nums.append(c.create_text(
-                X(cx), X(cy), text=str(i + 1), fill="#0b1020",
+                X(cx), X(cy),
+                text=str(self._core_numbers.get(i, "")),
+                fill="#0b1020",
                 font=("Consolas", self.FS(8), "bold"), state="hidden"))
         # fuel canisters: amber squares (cores are teal diamonds)
         self.it_fuel = []
@@ -5214,9 +5345,9 @@ class OrbitalGame:
                              else "#3a4560")
                 c.itemconfig(dot, fill=COLORS["warp"] if on
                              else _blend(COLORS["warp"], "#0b1020", 0.65))
-        for item, num, (_cx, _cy, got), spec in zip(
+        for i, (item, num, (_cx, _cy, got), spec) in enumerate(zip(
                 self.it_cores, self.it_core_nums, self.cores,
-                self.core_specs):
+                self.core_specs)):
             if got:
                 self._hide(item)
                 self._hide(num)
@@ -5235,7 +5366,7 @@ class OrbitalGame:
                              else _blend(COLORS["core"], "#0b1020", 0.65))
                 c.coords(num, X(_cx), X(_cy))
                 self._show(item)
-                if self.core_order:
+                if i in self._core_numbers:
                     self._show(num)
                 else:
                     self._hide(num)
@@ -5421,7 +5552,7 @@ class OrbitalGame:
             if sp.get("shape"):
                 p["shape"] = [list(q) for q in sp["shape"]]
             planets.append(p)
-        return {
+        ed = {
             "planets": planets,
             "starts": [normalize_mover(s) for s in level_starts(lv)],
             "targets": [normalize_mover(t) for t in level_targets(lv)],
@@ -5445,6 +5576,22 @@ class OrbitalGame:
             "barrier_poly": None, "barrier_rect": None,
             "barrier_cur": None, "delbarrier_poly": None,
             "delbarrier_rect": None, "delbarrier_cur": None}
+        # stamp the resolved order numbers into the editor's core
+        # dicts, so the saved level carries explicit numbers: a
+        # legacy boolean True becomes its list-order number, a
+        # duplicate int is reassigned, and a core_order level's
+        # cores become 1..N (a plain [x, y] core becomes a dict).
+        # core_order itself stays set - it still means "all cores
+        # in list order" until a numbering edit converts the level
+        # to explicit numbers (see _ed_core_numbered_toggled).
+        nums = _ordered_core_numbers(ed["cores"], ed["core_order"])
+        for i, n in nums.items():
+            e = ed["cores"][i]
+            if isinstance(e, dict):
+                e["numbered"] = n
+            else:
+                ed["cores"][i] = {"x": e[0], "y": e[1], "numbered": n}
+        return ed
 
     def enter_editor(self):
         if self.mode == "editor":
@@ -6723,12 +6870,104 @@ class OrbitalGame:
             p["y"] = round(orb["cy"] + math.sin(orb["phase"])
                            * orb["radius"])
 
-    def _ed_core_order_toggled(self):
+    def _ed_core_numbered_toggled(self):
+        """Toggle the selected core's numbered flag (undo-aware):
+        ticking numbers it next in sequence - one past the highest
+        number in use (1 when none are numbered); unticking removes
+        its number and leaves the others alone (gaps are fine, the
+        next core ticked takes max+1 again). A plain [x, y] core
+        becomes a dict carrying the number, and un-numbering a bare
+        dict core turns it back into a plain list. Numbering by hand
+        on a core_order level converts the level to explicit numbers
+        (the stamped numbers already say 1..N), so the toggle does
+        what it shows instead of fighting the flag."""
         ed = self.editor
         if ed is None:
             return
-        ed["core_order"] = bool(self.ed_core_order_var.get())
+        sel = ed["sel"]
+        if sel is None or sel[0] != "core" \
+                or sel[1] >= len(ed["cores"]):
+            return
+        i = sel[1]
+        entry = ed["cores"][i]
+        if _core_numbered(entry):
+            self.ed_push_undo()
+            entry.pop("numbered", None)
+            if set(entry) <= {"x", "y"}:
+                ed["cores"][i] = [entry["x"], entry["y"]]
+        else:
+            nums = _ordered_core_numbers(
+                ed["cores"], bool(ed.get("core_order", False)))
+            used = set(nums.values())
+            nxt = (max(used) + 1) if used else 1
+            if nxt > 24:
+                nxt = next((n for n in range(1, 25)
+                            if n not in used), None)
+                if nxt is None:
+                    return
+            self.ed_push_undo()
+            if isinstance(entry, dict):
+                entry["numbered"] = nxt
+            else:
+                ed["cores"][i] = {"x": entry[0], "y": entry[1],
+                                  "numbered": nxt}
+        ed["core_order"] = False
         self.ed_dirty = True
+
+    def _ed_number_all_cores(self):
+        """Number every core 1..N in list order, overwriting any
+        per-core numbers (undo-aware). A core_order level becomes
+        explicit numbers, which say the same thing."""
+        ed = self.editor
+        if ed is None or not ed["cores"]:
+            return
+        self.ed_push_undo()
+        ed["core_order"] = False
+        for i, entry in enumerate(ed["cores"]):
+            if isinstance(entry, dict):
+                entry["numbered"] = i + 1
+            else:
+                ed["cores"][i] = {"x": entry[0], "y": entry[1],
+                                  "numbered": i + 1}
+        self.ed_dirty = True
+
+    def _ed_clear_core_numbers(self):
+        """Remove every core's number - and clear the level's
+        core_order flag if set, or the button would visibly do
+        nothing on an old core_order level (undo-aware). A bare
+        dict core turns back into a plain list."""
+        ed = self.editor
+        if ed is None:
+            return
+        if not ed.get("core_order", False) \
+                and not any(_core_numbered(c) for c in ed["cores"]):
+            return
+        self.ed_push_undo()
+        ed["core_order"] = False
+        for i, entry in enumerate(ed["cores"]):
+            if isinstance(entry, dict) and "numbered" in entry:
+                entry.pop("numbered", None)
+                if set(entry) <= {"x", "y"}:
+                    ed["cores"][i] = [entry["x"], entry["y"]]
+        self.ed_dirty = True
+
+    def _ed_sync_core_numbered_box(self):
+        """Show the selected core's numbered flag in the Numbered
+        checkbox (called on every editor redraw, like the speed
+        boxes). Greyed out unless a core is selected."""
+        ed = self.editor
+        if ed is None:
+            return
+        sel = ed["sel"]
+        is_core = sel is not None and sel[0] == "core" \
+            and sel[1] < len(ed["cores"])
+        if is_core:
+            self.ed_core_num_chk.config(state="normal")
+            self.ed_core_num_var.set(
+                _core_numbered(ed["cores"][sel[1]]))
+        else:
+            self.ed_core_num_var.set(False)
+            self.ed_core_num_chk.config(state="disabled")
 
     def _ed_motion_target(self, kind):
         """The planet / pad / dock / barrier whose orbit or path the
@@ -9145,7 +9384,7 @@ class OrbitalGame:
         self._ed_sync_pulse_box()
         self._ed_sync_size_box()
         self._ed_sync_rotate_deg_box()
-        self.ed_core_order_var.set(bool(ed.get("core_order", False)))
+        self._ed_sync_core_numbered_box()
         c = self.canvas
         X = self.X
         # wall-clock time for the pulse blink: the editor has no
@@ -9503,6 +9742,8 @@ class OrbitalGame:
                                   X(ex + orad + 10), X(ey + orad + 10),
                                   outline=COLORS["danger"], width=2,
                                   dash=(3, 3))
+        nums = _ordered_core_numbers(ed["cores"],
+                                     bool(ed.get("core_order", False)))
         for i, entry in enumerate(ed["cores"]):
             cx, cy = _pickup_pos(entry, 0.0)
             core_col = COLORS["core"]
@@ -9518,8 +9759,8 @@ class OrbitalGame:
                 cx, cy, _pickup_rotation(entry))
             c.create_polygon(*[X(v) for pt in core_pts for v in pt],
                              fill=core_col, outline="")
-            if ed.get("core_order"):
-                c.create_text(X(cx), X(cy), text=str(i + 1),
+            if i in nums:
+                c.create_text(X(cx), X(cy), text=str(nums[i]),
                               fill="#0b1020",
                               font=("Consolas", self.FS(8), "bold"))
             parts = _ed_motion_parts(entry)
@@ -9624,6 +9865,11 @@ def _dense_flight(specs, start, vx, vy, target, cores=(), seconds=14.0,
     moving_b = any(_barrier_moves(b) for b in barriers)
     moving_wh = any(_wormhole_moves(w) for w in wormholes)
     core_specs = [normalize_mover(c) for c in cores]
+    # cores that must be collected in order: every core when the
+    # level sets core_order, otherwise only the ones marked
+    # numbered (by their stored number) - a free core collects
+    # any time
+    gated = _ordered_core_numbers(cores, core_order)
     planets = planet_snapshot(specs, t0)
     pts = [(x, y)]
     got = [False] * len(cores)
@@ -9645,11 +9891,15 @@ def _dense_flight(specs, start, vx, vy, target, cores=(), seconds=14.0,
                 last_pair = k
         pts.append((x, y))
         for j, sp in enumerate(core_specs):
-            if not got[j] and pulse_on(sp.get("pulse"), t) \
-                    and (not core_order or j == sum(got)):
-                cx, cy = mover_at(sp, t)
-                if (x - cx) ** 2 + (y - cy) ** 2 <= CORE_RADIUS ** 2:
-                    got[j] = True
+            if got[j] or not pulse_on(sp.get("pulse"), t):
+                continue
+            if j in gated:
+                nxt = next((k for k in gated if not got[k]), None)
+                if j != nxt:
+                    continue
+            cx, cy = mover_at(sp, t)
+            if (x - cx) ** 2 + (y - cy) ** 2 <= CORE_RADIUS ** 2:
+                got[j] = True
         outcome = check_hit(x, y, planets, target,
                             barriers_at(barriers, t) if barriers else (),
                             dock_pulses=[target_pulse],
