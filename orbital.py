@@ -116,7 +116,7 @@ CRASH_PAD = 3                    # crash if within planet radius + this
 LOST_MARGIN = 70                 # px beyond the field = lost
 FLIGHT_TIMEOUT = 25.0            # seconds; longer flights end the run
 GRAV_SOFT = 400.0                # gravity softening (mu / (d^2 + 400))
-GRAV_K = 450.0                   # gravity scales with size: mu = GRAV_K * radius^2
+GRAV_K = 450.0                   # gravity scales with size and mass: mu = GRAV_K * radius^2 * mass
 # The trail is one point per 60 Hz tick, so 1500 holds a whole flight
 # up to the 25 s timeout; the old 900 cut the first seconds off slow
 # runs and their ghosts started mid-flight.
@@ -132,10 +132,15 @@ WORMHOLE_R_MIN, WORMHOLE_R_MAX = 5, 60
 DOCK_R_MIN, DOCK_R_MAX = 10, 100
 PAD_R_MIN, PAD_R_MAX = 5, 60
 PLANET_R_MIN, PLANET_R_MAX = 12, 100
+# Planet mass: an optional per-planet gravity multiplier
+# (0.1..10.0, 1.0 = normal). It scales how hard a planet pulls
+# - or pushes, for a repulsor - without changing how big it
+# looks. Stored on the planet dict as "mass", omitted when 1.0.
+MASS_MIN, MASS_MAX = 0.1, 10.0
+MASS_DEFAULT = 1.0
 WORMHOLE_COOLDOWN = 0.6          # seconds before another teleport
 FLYBY_RANGE = 14.0               # surface distance that counts as a flyby
-SCALES = (1.0, 1.25, 1.5)        # window scale choices (fixed layout)
-TEXT_SCALES = (1.0, 1.25, 1.5)   # text scale choices (fonts only)
+SCALE_MIN, SCALE_MAX = 1.0, 2.0   # window/text scale range (typeable, hundredths)
 
 if getattr(sys, "frozen", False):   # running as a PyInstaller .exe
     _BASE_DIR = os.path.dirname(sys.executable)
@@ -1167,6 +1172,43 @@ def _valid_r(value, lo, hi, what):
     return r
 
 
+def _parse_scale_text(text):
+    """A typed scale value: a plain number with at most two
+    decimal places (hundredths, like 2.12), or None when the
+    text is not one - bad text, inf/nan, or more than two
+    decimals are rejected, not rounded."""
+    s = str(text).strip()
+    if not s:
+        return None
+    parts = s.split(".")
+    if len(parts) > 2:
+        return None
+    whole, frac = parts[0], (parts[1] if len(parts) == 2 else "")
+    if not whole.isdigit() or (frac and not frac.isdigit()):
+        return None
+    if len(frac) > 2:
+        return None
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(v):
+        return None
+    return v
+
+
+def _valid_scale(value, default=1.0):
+    """A scale clamped into 1.00..2.00 and rounded to hundredths;
+    a missing or bad value reads as the default."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    return round(max(SCALE_MIN, min(SCALE_MAX, v)), 2)
+
+
 def core_r(entry, default=CORE_RADIUS):
     """A core's collection radius: its "r" when set, else 19."""
     if isinstance(entry, dict) and "r" in entry:
@@ -1213,6 +1255,15 @@ def planet_true_r(pl):
     if shape:
         return max(math.hypot(dx, dy) for dx, dy in shape)
     return pl["r"]
+
+
+def planet_mass(pl, default=MASS_DEFAULT):
+    """A planet's gravity multiplier: its "mass" when set, else
+    1.0. It scales the pull (or the push, for a repulsor) only -
+    the planet's size and crash zone are untouched."""
+    if isinstance(pl, dict) and "mass" in pl:
+        return _clamp_r(pl["mass"], MASS_MIN, MASS_MAX, default)
+    return default
 
 
 def _barrier_poly(entry):
@@ -1462,7 +1513,7 @@ def _mover_out(mv, default=None):
 # CUSTOM-SHAPED PLANETS - a planet can be a polygon instead of a
 # circle. The shape is stored as offsets from the planet's center,
 # so it rides orbits and paths with the center. Gravity still pulls
-# from the center (mu = GRAV_K * bounding_radius^2); the crash zone
+# from the center (mu = GRAV_K * bounding_radius^2 * mass); the crash zone
 # is the polygon itself (inside it, or within CRASH_PAD of an edge).
 # ----------------------------------------------------------------------
 def shape_abs_points(cx, cy, offsets):
@@ -1597,7 +1648,7 @@ def planet_snapshot(specs, t):
         else:
             px, py = sp["x"], sp["y"]
         r = sp["r"]
-        mu = GRAV_K * r * r
+        mu = GRAV_K * r * r * planet_mass(sp)
         if sp.get("repel"):
             mu = -mu   # repulsor: same strength, pushes instead of pulls
         if sp.get("pulse"):
@@ -1709,6 +1760,15 @@ def level_specs(lv):
                               "loop": p["path"].get("loop") is True}
             if p.get("repel"):
                 sp["repel"] = True
+            if p.get("mass") is not None:
+                # a mass of 1.0 is the default and is dropped, so
+                # old levels and codes without one behave exactly
+                # as before; anything else is clamped and rounded
+                # to hundredths here, the one normalization point
+                m = round(_clamp_r(p["mass"], MASS_MIN, MASS_MAX,
+                                   MASS_DEFAULT), 2)
+                if m != MASS_DEFAULT:
+                    sp["mass"] = m
             if p.get("pulse"):
                 pulse = _norm_pulse(p["pulse"])
                 if pulse is not None:
@@ -1943,6 +2003,8 @@ def level_to_code(lv):
                             **({"orbit": p["orbit"]} if "orbit" in p else {}),
                             **({"path": p["path"]} if "path" in p else {}),
                             **({"repel": True} if p.get("repel") else {}),
+                            **({"mass": p["mass"]}
+                               if p.get("mass") not in (None, 1.0) else {}),
                             **({"pulse": p["pulse"]} if p.get("pulse") else {}),
                             **({"shape": p["shape"]} if p.get("shape") else {})}
                            for p in level_specs(lv)],
@@ -2154,6 +2216,11 @@ def code_to_level(code):
                   "label": str(p.get("label", ""))[:18]}
         if p.get("repel") is True:
             planet["repel"] = True
+        if p.get("mass") is not None:
+            # a bad mass rejects the code, like a bad radius
+            m = _valid_r(p["mass"], MASS_MIN, MASS_MAX, "planet mass")
+            if round(m, 2) != MASS_DEFAULT:
+                planet["mass"] = round(m, 2)
         pulse = _norm_pulse(p.get("pulse"))
         if pulse is not None:
             planet["pulse"] = pulse
@@ -2410,7 +2477,11 @@ EDITOR_HELP_TEXT = (
     "Round planets and still pads/docks have no shape to turn. "
     "Size box: with the Sel tool, the wheel over a pad, dock, "
     "core, fuel canister or wormhole resizes it (Shift+wheel "
-    "is 10 px a turn), or type its radius in the box.")
+    "is 10 px a turn), or type its radius in the box. "
+    "Mass box: with the Sel tool, select a planet (round or "
+    "shaped) and type its gravity multiplier (0.1 to 10.0, "
+    "1.0 is normal) - a heavier planet pulls harder, and a "
+    "repulsor pushes harder, without looking any bigger.")
 
 
 class OrbitalGame:
@@ -2420,8 +2491,8 @@ class OrbitalGame:
         root.configure(bg="#0b1020")   # gaps (if any) match the UI, never white
         root.resizable(False, False)  # fixed layout: resizing must not move anything
         # 1 point = 1 pixel for every font, whatever the display DPI:
-        # the layout is designed in pixels and the 1x/1.25x/1.5x buttons
-        # are the one and only scaling mechanism.
+        # the layout is designed in pixels and the slider + typeable
+        # boxes below are the one and only scaling mechanism.
         root.tk.call("tk", "scaling", 1.0)
         self.beeper = Beeper()
         self.save = self.load_save()
@@ -2454,7 +2525,13 @@ class OrbitalGame:
                              wraplength=int(950 * self.S))
         self.hud1.pack(fill="x")
         self.hud2 = tk.Label(root, font=("Consolas", self.FS(11)), anchor="w",
-                             bg="#0b1020", fg=COLORS["dim"])
+                             bg="#0b1020", fg=COLORS["dim"],
+                             # wraplength caps this long one-line
+                             # readout, same as hud1 and stats: a long
+                             # message (delete confirmations) used to
+                             # widen the window past the field, and a
+                             # refit after it kept the wider window.
+                             wraplength=int(950 * self.S))
         self.hud2.pack(fill="x")
         self.canvas = tk.Canvas(root, width=int(WIDTH * self.S),
                                 height=int(HEIGHT * self.S),
@@ -2499,8 +2576,16 @@ class OrbitalGame:
                                   fg=COLORS["text"],
                                   font=("Consolas", self.FS(10)))
         self.power_out.pack(side="left")
+        # At big text the Angle/Power sliders plus Preview, Sound
+        # and Pause no longer fit in one row (1051px at text 2.00
+        # against a 960px field), so the toggles get their own row
+        # below - the same split the main button bar already does.
+        tog_row = row
+        if self.T > 1.0:
+            tog_row = tk.Frame(root, bg="#0b1020")
+            tog_row.pack(fill="x")
         self.preview_var = tk.BooleanVar(value=bool(settings["preview"]))
-        tk.Checkbutton(row, text="Preview", variable=self.preview_var,
+        tk.Checkbutton(tog_row, text="Preview", variable=self.preview_var,
                        bg="#0b1020", fg=COLORS["text"], takefocus=0,
                        selectcolor="#16213c", activebackground="#0b1020",
                        activeforeground=COLORS["text"],
@@ -2508,14 +2593,14 @@ class OrbitalGame:
                        command=self._preview_toggled).pack(side="left",
                                                            padx=(12, 0))
         self.sound_var = tk.BooleanVar(value=bool(settings["sound"]))
-        tk.Checkbutton(row, text="Sound", variable=self.sound_var,
+        tk.Checkbutton(tog_row, text="Sound", variable=self.sound_var,
                        bg="#0b1020", fg=COLORS["text"], takefocus=0,
                        selectcolor="#16213c", activebackground="#0b1020",
                        activeforeground=COLORS["text"],
                        font=("Consolas", self.FS(10)),
                        command=self._sound_toggled).pack(side="left")
         self.beeper.enabled = self.sound_var.get()
-        self.pause_btn = tk.Button(row, text="Pause (H)", command=self.toggle_pause,
+        self.pause_btn = tk.Button(tog_row, text="Pause (H)", command=self.toggle_pause,
                                    bg="#16213c", fg=COLORS["text"], takefocus=0,
                                    activebackground="#22335c", relief="flat",
                                    padx=10, pady=2)
@@ -2563,33 +2648,64 @@ class OrbitalGame:
                                                           padx=(6, 0), pady=4)
         # Window and text scales live in their own row, kept separate:
         # Window resizes the whole fixed layout, Text only grows the
-        # fonts. The active choice in each group is highlighted.
+        # fonts. Each has a slider (1.00..2.00) and a box you can
+        # type an exact value into. Both boxes take hundredths only
+        # (2.12 is fine, 2.123 is not) and clamp above 2.00 - and
+        # both stop at the largest size that keeps the window on
+        # screen (a bigger value clamps down on release).
         srow = tk.Frame(root, bg="#0b1020")
         srow.pack(fill="x")
         tk.Label(srow, text="Window:", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(8, 2))
-        self.scale_btns = {}
-        for s in SCALES:
-            btn = tk.Button(srow, text=("%g×" % s),
-                            command=lambda v=s: self.apply_scale(v),
-                            bg="#16213c", fg=COLORS["text"], takefocus=0,
-                            activebackground="#22335c", relief="flat",
-                            padx=6, pady=2)
-            btn.pack(side="left", padx=2)
-            self.scale_btns[s] = btn
+        self.scale_var = tk.DoubleVar(value=self.S)
+        self.scale_slider = tk.Scale(
+            srow, from_=SCALE_MIN, to=SCALE_MAX, resolution=0.01,
+            orient="horizontal", length=int(150 * self.S),
+            variable=self.scale_var, command=self._scale_slider_moved,
+            bg="#0b1020", fg=COLORS["text"], highlightthickness=0,
+            troughcolor="#16213c", takefocus=0, showvalue=False)
+        self.scale_slider.pack(side="left")
+        self.scale_slider.bind("<ButtonRelease-1>",
+                               self._scale_slider_released)
+        self.scale_entry = tk.Entry(srow, width=5, bg="#16213c",
+                                    fg=COLORS["text"],
+                                    insertbackground="#dbe7ff",
+                                    relief="flat",
+                                    font=("Consolas", self.FS(10)))
+        self.scale_entry.pack(side="left", padx=(2, 0))
+        self.scale_entry.insert(0, "%.2f" % self.S)
+        self.scale_entry.bind("<FocusOut>",
+                              lambda _e: self._scale_box_changed())
+        self.scale_entry.bind("<Return>",
+                              lambda _e: self._scale_box_changed())
+        tk.Label(srow, text="×", bg="#0b1020", fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left")
         tk.Label(srow, text="Text:", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
                                                      padx=(24, 2))
-        self.text_btns = {}
-        for t in TEXT_SCALES:
-            btn = tk.Button(srow, text=("%g×" % t),
-                            command=lambda v=t: self.apply_text_scale(v),
-                            bg="#16213c", fg=COLORS["text"], takefocus=0,
-                            activebackground="#22335c", relief="flat",
-                            padx=6, pady=2)
-            btn.pack(side="left", padx=2)
-            self.text_btns[t] = btn
-        self._sync_scale_buttons()
+        self.text_var = tk.DoubleVar(value=self.T)
+        self.text_slider = tk.Scale(
+            srow, from_=SCALE_MIN, to=SCALE_MAX, resolution=0.01,
+            orient="horizontal", length=int(150 * self.S),
+            variable=self.text_var, command=self._text_slider_moved,
+            bg="#0b1020", fg=COLORS["text"], highlightthickness=0,
+            troughcolor="#16213c", takefocus=0, showvalue=False)
+        self.text_slider.pack(side="left")
+        self.text_slider.bind("<ButtonRelease-1>",
+                              self._text_slider_released)
+        self.text_entry = tk.Entry(srow, width=5, bg="#16213c",
+                                   fg=COLORS["text"],
+                                   insertbackground="#dbe7ff", relief="flat",
+                                   font=("Consolas", self.FS(10)))
+        self.text_entry.pack(side="left")
+        self.text_entry.insert(0, "%.2f" % self.T)
+        self.text_entry.bind("<FocusOut>",
+                             lambda _e: self._text_scale_box_changed())
+        self.text_entry.bind("<Return>",
+                             lambda _e: self._text_scale_box_changed())
+        tk.Label(srow, text="×", bg="#0b1020", fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left")
+        self._sync_scale_controls()
         # extra toggles, in their own row: orbit paths and the grid draw
         # on the field, labels hide the planet name tags, effects is
         # particles + starfield twinkle, auto-advance jumps to the next
@@ -2597,16 +2713,24 @@ class OrbitalGame:
         # when the window loses focus.
         orow = tk.Frame(root, bg="#0b1020")
         orow.pack(fill="x")
+        # At big text the six option toggles plus Rewards no longer
+        # fit in one row (1078px at text 2.00 against a 960px
+        # field), so the second half gets its own row below.
+        orow_b = None
+        if self.T > 1.0:
+            orow_b = tk.Frame(root, bg="#0b1020")
+            orow_b.pack(fill="x")
         self._opt_vars = {}
-        for text, key in (("Orbit paths", "orbit_paths"),
+        for i, (text, key) in enumerate((("Orbit paths", "orbit_paths"),
                           ("Labels", "labels"),
                           ("Effects", "effects"),
                           ("Auto-advance", "auto_advance"),
                           ("Pause on unfocus", "pause_on_unfocus"),
-                          ("Grid", "grid")):
+                          ("Grid", "grid"))):
             var = tk.BooleanVar(value=bool(settings[key]))
             self._opt_vars[key] = var
-            tk.Checkbutton(orow, text=text, variable=var, bg="#0b1020",
+            parent = orow_b if orow_b is not None and i >= 3 else orow
+            tk.Checkbutton(parent, text=text, variable=var, bg="#0b1020",
                            fg=COLORS["text"], takefocus=0,
                            selectcolor="#16213c", activebackground="#0b1020",
                            activeforeground=COLORS["text"],
@@ -2807,6 +2931,25 @@ class OrbitalGame:
             "<FocusOut>", lambda _e: self._ed_size_changed())
         self.ed_size.bind(
             "<Return>", lambda _e: self._ed_size_changed())
+        # Mass for the selected planet or shaped planet: a gravity
+        # multiplier (0.1..10.0, 1.0 is normal). It changes how
+        # hard the planet pulls - or pushes, for a repulsor -
+        # without changing how big it looks. Nothing else has a
+        # mass: with anything else selected the box is greyed out.
+        tk.Label(self.ed_sub_row, text="Mass:", bg="#0b1020",
+                 fg=COLORS["dim"],
+                 font=("Consolas", self.FS(10))).pack(side="left",
+                                                      padx=(2, 2))
+        self.ed_mass = tk.Spinbox(
+            self.ed_sub_row, from_=MASS_MIN, to=MASS_MAX, increment=0.1,
+            width=4, bg="#16213c", fg=COLORS["text"], relief="flat",
+            font=("Consolas", self.FS(10)),
+            command=self._ed_mass_changed)
+        self.ed_mass.pack(side="left")
+        self.ed_mass.bind(
+            "<FocusOut>", lambda _e: self._ed_mass_changed())
+        self.ed_mass.bind(
+            "<Return>", lambda _e: self._ed_mass_changed())
         # Rotate degrees for the Rotate tool: 1..180 deg, 15 by
         # default. The click and the wheel both turn by this amount
         # (Shift reverses); the value is a save setting, so it
@@ -3044,17 +3187,399 @@ class OrbitalGame:
         self.root.geometry("%dx%d" % (self.root.winfo_reqwidth(),
                                       self.root.winfo_reqheight()))
 
-    def _sync_scale_buttons(self):
-        """Highlight the active choice in each scale group."""
-        for s, btn in getattr(self, "scale_btns", {}).items():
-            btn.config(bg="#2a4a7a" if s == self.S else "#16213c")
-        for t, btn in getattr(self, "text_btns", {}).items():
-            btn.config(bg="#2a4a7a" if t == self.T else "#16213c")
+    # ---------------- scale fit cap ----------------
+    # A scale must never make the window bigger than the screen:
+    # the effective cap is min(2.00, the largest hundredths value
+    # that still fits). The size is always the window's real
+    # required size, so bar splits and header wraps are accounted
+    # for - and it is measured against the USABLE screen, not the
+    # full display: the window's title bar and borders sit on top
+    # of the required size, and the taskbar takes the bottom of
+    # the screen, so a window that "fits" the raw display still
+    # hides its bottom rows behind the taskbar (that is what the
+    # 2.00x / 1.97x window in the 1.5.3 video did: required size
+    # 2214x2141 against a 3840x2160 display, but the real window
+    # is ~2196 tall against a 2088-tall work area). The clamp is
+    # enforced by probing: apply the value, measure the real
+    # rebuilt window, and step down until it fits. The estimate
+    # below is only the jump from the probed size (fixed paddings
+    # don't grow with the scale, so it lands a hundredth or two
+    # under the true max and the loop finishes it); it is
+    # deliberately NOT used to stop the sliders mid-drag, so a
+    # drag or a typed value past the max clamps to the true
+    # fitting max on release, not to the estimate.
 
-    def _rebuild_ui(self):
+    def _work_area(self):
+        """Usable screen rectangle (left, top, right, bottom) in
+        the same pixels Tk lays the window out in: the full
+        display minus the taskbar. On Windows this comes from the
+        system (SPI_GETWORKAREA), which follows the process's DPI
+        context exactly like Tk's own screen size does; anywhere
+        else it is the whole screen."""
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        if sys.platform.startswith("win"):
+            try:
+                import ctypes
+                rect = (ctypes.c_long * 4)()
+                if ctypes.windll.user32.SystemParametersInfoW(
+                        48, 0, rect, 0):
+                    left, top, right, bottom = (int(v) for v in rect)
+                    if right > left and bottom > top:
+                        return (left, top, right, bottom)
+            except Exception:
+                pass
+        return (0, 0, sw, sh)
+
+    def _frame_extra(self):
+        """Title bar + borders, as (extra width, extra height):
+        the real window is bigger than its required (client) size
+        by this much, so the fit check must add it. Measured live
+        from the window itself on Windows (GetWindowRect against
+        the required size); a fixed allowance anywhere else, or
+        while the window has never been shown yet."""
+        if getattr(self, "_frame_extra_cache", None) is not None:
+            return self._frame_extra_cache
+        extra = (24, 64)
+        if sys.platform.startswith("win") \
+                and self.root.winfo_viewable():
+            try:
+                import ctypes
+                rect = (ctypes.c_long * 4)()
+                hwnd = self.root.winfo_id()
+                if ctypes.windll.user32.GetWindowRect(hwnd, rect):
+                    self.root.update_idletasks()
+                    dw = int(rect[2] - rect[0]) \
+                        - self.root.winfo_reqwidth()
+                    dh = int(rect[3] - rect[1]) \
+                        - self.root.winfo_reqheight()
+                    if 0 <= dw <= 64 and 0 <= dh <= 128:
+                        extra = (dw, dh)
+                        self._frame_extra_cache = extra
+            except Exception:
+                pass
+        return extra
+
+    def _window_fits(self):
+        """True when the laid-out window, title bar and borders
+        included, fits inside the usable screen at its current
+        position. Only the bottom and right edges are checked
+        against the work area (a window the user dragged partly
+        off the top or left is their doing, not a scale problem);
+        an absurd position (a never-shown or minimised window
+        reports huge negative coordinates) counts as (0, 0)."""
+        self.root.update_idletasks()
+        wa_left, wa_top, wa_right, wa_bottom = self._work_area()
+        dw, dh = self._frame_extra()
+        x = self.root.winfo_x()
+        y = self.root.winfo_y()
+        if x < -10000:
+            x = 0
+        if y < -10000:
+            y = 0
+        return (x + self.root.winfo_reqwidth() + dw <= wa_right
+                and y + self.root.winfo_reqheight() + dh <= wa_bottom)
+
+    def _fit_estimate(self, kind):
+        """Largest hundredths scale that should keep the window
+        on screen, estimated from the current laid-out size.
+        kind is "scale" (window) or "text_scale". For the window
+        scale everything grows with it (field and fonts), so the
+        size scales about linearly with it. For the text scale
+        the field (960x600 times the window scale) stays put and
+        only the bars grow, so split the height into the fixed
+        field part and the growing bar part; the width is the
+        field unless the bars outgrow it, so bound it by the
+        same proportional rule as the window scale. The bounds
+        are the usable screen minus the window frame, matching
+        _window_fits."""
+        self.root.update_idletasks()
+        w = self.root.winfo_reqwidth()
+        h = self.root.winfo_reqheight()
+        wa_left, wa_top, wa_right, wa_bottom = self._work_area()
+        dw, dh = self._frame_extra()
+        sw = wa_right - wa_left - dw
+        sh = wa_bottom - wa_top - dh
+        if w <= 0 or h <= 0 or sw <= 0 or sh <= 0:
+            return SCALE_MAX
+        if kind == "scale":
+            est = self.S * min(sw / w, sh / h)
+        else:
+            field_h = HEIGHT * self.S
+            bars_h = h - field_h
+            if bars_h <= 0:
+                est_h = SCALE_MAX
+            else:
+                est_h = self.T * (sh - field_h) / bars_h
+            est_w = self.T * sw / w
+            est = min(est_h, est_w)
+        est = math.floor(est * 100 + 1e-9) / 100
+        return max(SCALE_MIN, min(SCALE_MAX, est))
+
+    def _shrink_to_fit(self, kind, value):
+        """A scale was just applied and the UI rebuilt; if the
+        window now overflows the usable screen, step the scale
+        down to the largest hundredths value that fits (binary
+        search over the hundredths - see _shrink_to_fit_inner).
+        Each probe step is written to the save BEFORE the
+        rebuild: _rebuild_ui re-runs __init__, which reloads the
+        save from disk, so an in-memory-only change would be
+        silently undone by the very rebuild meant to measure it
+        (that is how the 1.5.3 cap ended up clamping nothing - the
+        loop spun 60 times and the scale never moved). The probing
+        rebuilds stay hidden throughout (see _rebuild_ui) -
+        without that, every step flashes a half-built window."""
+        hid = self._begin_hidden_rebuild()
+        try:
+            return self._shrink_to_fit_inner(kind, value)
+        finally:
+            self._end_hidden_rebuild(hid)
+
+    def _apply_probe_scale(self, kind, value):
+        """Store a candidate scale and rebuild to measure it. The
+        rebuild is a fit probe (see _rebuild_ui): it skips the
+        canvas drawing, so it costs ~30% less than a full one -
+        the field items do not change the required size, the
+        canvas has a fixed configured size. The caller finishes
+        with a full rebuild at the chosen scale, so the game is
+        never left undrawn."""
+        self.save["settings"][kind] = value
+        self.store_save()
+        self._rebuild_ui(probe=True)
+
+    def _shrink_to_fit_inner(self, kind, value):
+        """Step the scale down to the largest hundredths value
+        that fits. One estimate probe first (it usually lands
+        just below the max), then a binary search over the
+        hundredths: the required size only grows with the scale
+        (the field, the fonts and the wrapped labels all grow
+        or stay), so the bracket stays valid and the search
+        lands on the exact same max the old 0.01-at-a-time walk
+        found, in log2 steps instead of one rebuild per hundredth
+        (the old walk took 13 rebuilds to find 1.47 from an
+        estimate of 1.38; this takes 9). A probe that does not
+        fit is not wasted - it narrows the bracket from above -
+        so even when the estimate overshoots several times over
+        (editor mode: 1.26, 1.14, 1.10... against a true max of
+        1.07) the search still finishes in at most 11 rebuilds.
+        Each probe is a draw-skipped rebuild, and the search
+        ends with one full rebuild at the chosen scale so the
+        game is drawn. If even the minimum scale does not fit
+        (a very small screen), the minimum is taken anyway and
+        the same final rebuild runs - the old early returns
+        skipped it, leaving the canvas undrawn and the next
+        tick crashing."""
+        target = value
+        if self._window_fits():
+            self.store_save()
+            return value
+        lo = None
+        hi = target
+        nxt = self._fit_estimate(kind)
+        if nxt >= value:
+            nxt = round(value - 0.01, 2)
+        nxt = max(SCALE_MIN, nxt)
+        self._apply_probe_scale(kind, nxt)
+        if self._window_fits():
+            lo = nxt
+        else:
+            hi = nxt
+        if lo is None:
+            if hi <= SCALE_MIN:
+                # The first probe was already at the minimum and it
+                # does not fit: take the minimum anyway.
+                lo = SCALE_MIN
+                hi = SCALE_MIN
+            else:
+                self._apply_probe_scale(kind, SCALE_MIN)
+                if self._window_fits():
+                    lo = SCALE_MIN
+                else:
+                    # Even the minimum scale does not fit (tiny
+                    # screen): take it anyway - nothing larger can
+                    # fit either - and skip the search below, which
+                    # would only re-prove that. Either way the
+                    # common tail runs the final full rebuild, so
+                    # the game is never left in probe state.
+                    lo = SCALE_MIN
+                    hi = SCALE_MIN
+        lo_c = int(round(lo * 100))
+        hi_c = int(round(hi * 100))
+        while hi_c - lo_c > 1:
+            mid_c = (lo_c + hi_c) // 2
+            self._apply_probe_scale(kind, mid_c / 100.0)
+            if self._window_fits():
+                lo_c = mid_c
+            else:
+                hi_c = mid_c
+        value = lo_c / 100.0
+        self.save["settings"][kind] = value
+        self.store_save()
+        self._rebuild_ui()
+        return value
+
+    def _clamp_scales_to_screen(self):
+        """Startup guard: a save written when the cap was higher
+        (or on a bigger screen than this one) can leave the
+        window overflowing. Shrink the window scale first, then
+        the text scale, until the window fits."""
+        if self._window_fits():
+            return
+        for kind in ("scale", "text_scale"):
+            if self._window_fits():
+                return
+            cur = self.S if kind == "scale" else self.T
+            fit = self._fit_estimate(kind)
+            if fit < cur:
+                if kind == "scale":
+                    self.apply_scale(fit)
+                else:
+                    self.apply_text_scale(fit)
+
+    def _sync_scale_controls(self):
+        """Show the current scales in the slider and the typeable
+        boxes (called after the UI is built). A box the user is
+        typing in is left alone."""
+        if hasattr(self, "scale_slider"):
+            self.scale_slider.set(self.S)
+        if hasattr(self, "text_slider"):
+            self.text_slider.set(self.T)
+        if hasattr(self, "scale_entry") \
+                and self.root.focus_get() is not self.scale_entry:
+            self.scale_entry.delete(0, "end")
+            self.scale_entry.insert(0, "%.2f" % self.S)
+        if hasattr(self, "text_entry") \
+                and self.root.focus_get() is not self.text_entry:
+            self.text_entry.delete(0, "end")
+            self.text_entry.insert(0, "%.2f" % self.T)
+
+    def _scale_slider_moved(self, value):
+        """Dragging the window-scale slider: show the value in
+        the typeable box live; the new scale only applies when
+        the drag is released (rebuilding the whole UI on every
+        tick would destroy the slider mid-drag). Releasing past
+        the fitting max applies the fitting max instead."""
+        if self.root.focus_get() is self.scale_entry:
+            return   # don't fight the user's typing
+        try:
+            v = round(float(value), 2)
+        except (TypeError, ValueError):
+            return
+        self.scale_entry.delete(0, "end")
+        self.scale_entry.insert(0, "%.2f" % v)
+
+    def _scale_slider_released(self, _event=None):
+        """The window-scale slider was let go: apply the value
+        it shows (the box was kept in step while dragging)."""
+        self._scale_box_changed()
+
+    def _text_slider_moved(self, value):
+        """Dragging the text-scale slider: show the value in
+        the typeable box live; the new scale only applies when
+        the drag is released (rebuilding the whole UI on every
+        tick would destroy the slider mid-drag). Releasing past
+        the fitting max applies the fitting max instead."""
+        if self.root.focus_get() is self.text_entry:
+            return   # don't fight the user's typing
+        try:
+            v = round(float(value), 2)
+        except (TypeError, ValueError):
+            return
+        self.text_entry.delete(0, "end")
+        self.text_entry.insert(0, "%.2f" % v)
+
+    def _text_slider_released(self, _event=None):
+        """The text-scale slider was let go: apply the value
+        it shows (the box was kept in step while dragging)."""
+        self._text_scale_box_changed()
+
+    def _scale_box_changed(self):
+        """Commit the typed window scale: hundredths only, 1.00
+        to 2.00 (above clamps to 2.00, and to the largest size
+        that still fits on screen); bad text resets the box
+        to the current scale, like the Size box."""
+        v = _parse_scale_text(self.scale_entry.get())
+        if v is None:
+            self.scale_entry.delete(0, "end")
+            self.scale_entry.insert(0, "%.2f" % self.S)
+            return
+        new = _valid_scale(v, self.S)
+        if new == self.S:
+            self.scale_entry.delete(0, "end")
+            self.scale_entry.insert(0, "%.2f" % self.S)
+            return
+        self.apply_scale(new)
+
+    def _text_scale_box_changed(self):
+        """Commit the typed text scale: same rules as the window
+        box (hundredths only, 1.00 to 2.00, above clamps to the
+        largest size that still fits on screen)."""
+        v = _parse_scale_text(self.text_entry.get())
+        if v is None:
+            self.text_entry.delete(0, "end")
+            self.text_entry.insert(0, "%.2f" % self.T)
+            return
+        new = _valid_scale(v, self.T)
+        if new == self.T:
+            self.text_entry.delete(0, "end")
+            self.text_entry.insert(0, "%.2f" % self.T)
+            return
+        self.apply_text_scale(new)
+
+    def _begin_hidden_rebuild(self):
+        """Hide the window for a rebuild (returns whether this
+        call hid it). Nested: a counter on the root - which
+        survives the __init__ a rebuild runs - keeps the window
+        hidden until the outermost rebuild finishes, so the
+        fit-cap probe loop does not flash once per step. A window
+        that is already hidden is left alone."""
+        depth = getattr(self.root, "_orbital_rebuild_depth", 0)
+        hid = False
+        if depth == 0 and self.root.winfo_viewable():
+            self.root.withdraw()
+            hid = True
+        self.root._orbital_rebuild_depth = depth + 1
+        return hid
+
+    def _end_hidden_rebuild(self, hid):
+        """Undo _begin_hidden_rebuild: show the window again
+        only when the outermost rebuild is done."""
+        depth = getattr(self.root, "_orbital_rebuild_depth", 1) - 1
+        self.root._orbital_rebuild_depth = depth
+        if depth == 0 and hid:
+            self.root.deiconify()
+            self.root.update_idletasks()
+
+    def _rebuild_ui(self, probe=False):
         """Rebuild the whole layout at the current scales (window
         stays locked; nothing shifts mid-game). Keeps the open level
-        and any editor work in progress."""
+        and any editor work in progress. The window is hidden for
+        the rebuild: destroying every widget and resizing the
+        window while it is visible lets the window manager show
+        half-built frames - a translucent ghost of the old size
+        over the new one, blank white buttons, even a frame with
+        the window gone entirely (the 1.5.3 video showed all
+        three, including the header drawn twice at two sizes, the
+        old large render overlapping the new small one).
+        probe=True marks this rebuild as a fit probe: the canvas
+        drawing is skipped (see draw_static / _create_dyn_items),
+        which makes it ~30% cheaper, because a probe only
+        measures the laid-out size. A normal rebuild always
+        draws; the flag is cleared here so a probe can never
+        leak into the live UI."""
+        if probe:
+            self._probe_no_draw = True
+        else:
+            self._probe_no_draw = False
+        hid = self._begin_hidden_rebuild()
+        try:
+            self._rebuild_ui_inner()
+        finally:
+            self._end_hidden_rebuild(hid)
+            self._probe_no_draw = False
+
+    def _rebuild_ui_inner(self):
+        """The rebuild itself (see _rebuild_ui for the hiding)."""
         keep = self.level_i
         sess_keep = list(self.session_levels)
         pt_keep = self._playtest_pos
@@ -3097,12 +3622,37 @@ class OrbitalGame:
 
     def apply_scale(self, scale):
         """Change the window scale: the layout is rebuilt at the new
-        fixed size."""
-        if scale == self.S or scale not in SCALES:
+        size. Any value from 1.00 to 2.00 in hundredths is allowed
+        (the slider and the typeable box both feed in here), but
+        the scale stops at the largest size that keeps the window
+        on screen - a bigger value clamps down to the fitting max."""
+        scale = _valid_scale(scale, self.S)
+        if scale == self.S:
+            return
+        if self.state == "fly":
+            # A flight is live (possibly paused): rebuilding the UI
+            # would load the level again and throw the attempt away,
+            # so refuse and keep the flight. The scale applies once
+            # the flight is finished or reset. The controls are put
+            # back to the scale that actually stuck.
+            self.message = "Finish or reset the flight first."
+            self._sync_scale_controls()
+            if hasattr(self, "scale_entry"):
+                self.scale_entry.delete(0, "end")
+                self.scale_entry.insert(0, "%.2f" % self.S)
+            if hasattr(self, "text_entry"):
+                self.text_entry.delete(0, "end")
+                self.text_entry.insert(0, "%.2f" % self.T)
+            self.sync_ui()
             return
         self.save["settings"]["scale"] = scale
         self.store_save()
-        self._rebuild_ui()
+        hid = self._begin_hidden_rebuild()
+        try:
+            self._rebuild_ui()
+            self._shrink_to_fit("scale", scale)
+        finally:
+            self._end_hidden_rebuild(hid)
 
     def apply_text_scale(self, text_scale):
         """Change the text scale: every font in the game grows
@@ -3111,12 +3661,35 @@ class OrbitalGame:
         that already fill the window at 1x split into two rows when
         the text is bigger than 1x, so the layout still fits. Same
         rebuild as a window-scale change, since every font size
-        comes from FS()."""
-        if text_scale == self.T or text_scale not in TEXT_SCALES:
+        comes from FS(). Any value from 1.00 to 2.00 in hundredths
+        is allowed (the typeable box and the slider feed in here),
+        but the scale stops at the largest size that keeps the
+        window on screen - a bigger value clamps down to the
+        fitting max."""
+        text_scale = _valid_scale(text_scale, self.T)
+        if text_scale == self.T:
+            return
+        if self.state == "fly":
+            # Same refusal as a window-scale change mid-flight:
+            # rebuilding would throw the live attempt away.
+            self.message = "Finish or reset the flight first."
+            self._sync_scale_controls()
+            if hasattr(self, "scale_entry"):
+                self.scale_entry.delete(0, "end")
+                self.scale_entry.insert(0, "%.2f" % self.S)
+            if hasattr(self, "text_entry"):
+                self.text_entry.delete(0, "end")
+                self.text_entry.insert(0, "%.2f" % self.T)
+            self.sync_ui()
             return
         self.save["settings"]["text_scale"] = text_scale
         self.store_save()
-        self._rebuild_ui()
+        hid = self._begin_hidden_rebuild()
+        try:
+            self._rebuild_ui()
+            self._shrink_to_fit("text_scale", text_scale)
+        finally:
+            self._end_hidden_rebuild(hid)
 
     # ---------------- save / progress ----------------
     def load_save(self):
@@ -3322,8 +3895,9 @@ class OrbitalGame:
                     "sound": bool(st.get("sound", True)),
                     "preview": bool(st.get("preview", True)),
                     "ghosts": bool(st.get("ghosts", True)),
-                    "scale": float(st.get("scale", 1.0)),
-                    "text_scale": float(st.get("text_scale", 1.0)),
+                    "scale": _valid_scale(st.get("scale", 1.0)),
+                    "text_scale": _valid_scale(
+                        st.get("text_scale", 1.0)),
                     "orbit_paths": bool(st.get("orbit_paths", True)),
                     "labels": bool(st.get("labels", True)),
                     "effects": bool(st.get("effects", True)),
@@ -3338,10 +3912,6 @@ class OrbitalGame:
                     rd = 15
                 out["settings"]["rotate_deg"] = rd \
                     if 1 <= rd <= 180 else 15
-                if out["settings"]["scale"] not in SCALES:
-                    out["settings"]["scale"] = 1.0
-                if out["settings"]["text_scale"] not in TEXT_SCALES:
-                    out["settings"]["text_scale"] = 1.0
             return out
         except Exception:
             # A save with wrong-typed fields is corrupt; starting
@@ -4780,14 +5350,15 @@ class OrbitalGame:
                  "won": "Docked", "ended": "Run ended"}[self.state]
         if self.paused:
             phase = "Paused"
-        self.stats.config(text=(
+        stats_text = (
             f"  Par {lv['par']}   Burns {pips} ({left} left)   "
             f"Cores {got}/{len(self.cores)}   "
             f"{f'Fuel {fgot}/{len(self.fuel)}   ' if self.fuel else ''}"
             f"Flybys {self.count_flybys()}   "
             f"Time {self.flight_time:.1f}s   Speed {speed:.0f}   {phase}   "
             f"·   Campaign ★{t_stars}/{t_max} · Cores {t_cores}/{t_cmax}   "
-            f"·   Orbytes {int(self.save.get('orbytes', 0))}"))
+            f"·   Orbytes {int(self.save.get('orbytes', 0))}")
+        self.stats.config(text=stats_text)
         self.pager_label.config(
             text=f"Level {self.level_i + 1} — {lv['name']}"
                  f"{' · Intro' if lv.get('intro') else ''}")
@@ -4826,13 +5397,37 @@ class OrbitalGame:
         # missions does not bounce its height. Only checked when
         # the header text actually changed - sync_ui runs every few
         # ticks during a flight, and the header does not change
-        # there.
+        # there. The stats readout gets the same check on a length
+        # change: it wraps at the same width, and its text grows
+        # mid-flight (flybys, time, speed digits), which can add a
+        # line and push the bottom rows out of view the same way.
+        # The message line gets the same check: a long message
+        # wraps to two lines the same way. Length is a sufficient
+        # trigger because the font is Consolas (monospace): at a
+        # fixed width, the wrap depends only on how many
+        # characters there are.
+        refit = False
         hud_text = self.hud1.cget("text")
         if hud_text != getattr(self, "_hud1_text", None):
             self._hud1_text = hud_text
+            refit = True
+        if len(stats_text) != getattr(self, "_stats_text_len", None):
+            self._stats_text_len = len(stats_text)
+            refit = True
+        msg_text = self.hud2.cget("text")
+        if len(msg_text) != getattr(self, "_msg_text_len", None):
+            self._msg_text_len = len(msg_text)
+            refit = True
+        if refit:
             self.root.update_idletasks()
             if self.root.winfo_reqheight() > self.root.winfo_height():
-                self._fit_window()
+                # Grow only within what fits on screen: at the
+                # fitting max a wrap (header, stats, or message
+                # gaining a line) could otherwise push the window
+                # taller than the work area, and nothing re-clamps
+                # afterwards.
+                if self._window_fits():
+                    self._fit_window()
 
     # ---------------- drawing ----------------
     def draw_static(self):
@@ -4844,6 +5439,13 @@ class OrbitalGame:
         # invisible until a new best run changed the saved ghost.
         self._ghost_key = None
         self.ghost_items = []
+        self.it_static_barriers = []
+        if getattr(self, "_probe_no_draw", False):
+            # Fit probe (see _rebuild_ui): only the laid-out
+            # size is being measured, so skip the drawing. The
+            # caller finishes with a full rebuild at the chosen
+            # scale, so the game is never left undrawn.
+            return
         X = self.X
         # The pad and the dock are drawn as dynamic items (they can
         # move on orbits and paths now) - only static barriers stay
@@ -4851,7 +5453,6 @@ class OrbitalGame:
         # every frame. Barriers are solid walls: a flat fill (no
         # outline - an erased barrier is several overlapping pieces,
         # and outlines would draw seams across its interior).
-        self.it_static_barriers = []
         self._static_barrier_entries = []
         for entry in self.barriers:
             if _barrier_moves(entry):
@@ -4867,6 +5468,39 @@ class OrbitalGame:
         the old code deleted and recreated every item 60 times a
         second, which strobes on Windows. Persistent items are only
         ever moved / shown / hidden - never recreated."""
+        if getattr(self, "_probe_no_draw", False):
+            # Fit probe (see _rebuild_ui): skip the canvas
+            # drawing, but leave every item attribute the rest of
+            # the code expects in place, empty - nothing reads
+            # them during a probe (no tick runs while the window
+            # is hidden), and the final full rebuild fills them.
+            self.it_stars_far = []
+            self.it_stars_near = []
+            self._lit = []
+            self._twinkle_dirty = False
+            self.it_grid = []
+            self.it_routes = []
+            self.it_barriers = []
+            self.it_pads = []
+            self.it_docks = []
+            self.it_pad = {}
+            self.it_dock = {}
+            self.it_planets = []
+            self.it_worms = []
+            self.it_trail = None
+            self.it_other_trails = []
+            self.it_predicts = []
+            self.it_aim = None
+            self.it_burn = None
+            self.it_cores = []
+            self.it_core_nums = []
+            self.it_fuel = []
+            self.it_particles = []
+            self.it_probe = None
+            self.it_other_probes = []
+            self.it_crash = None
+            self.it_paused = None
+            return
         c = self.canvas
         X = self.X
         # Create settings-driven items already in the state their
@@ -5547,6 +6181,8 @@ class OrbitalGame:
                              "loop": sp["path"].get("loop") is True}
             if sp.get("repel"):
                 p["repel"] = True
+            if sp.get("mass") is not None:
+                p["mass"] = sp["mass"]
             if sp.get("pulse"):
                 p["pulse"] = dict(sp["pulse"])
             if sp.get("shape"):
@@ -5697,6 +6333,12 @@ class OrbitalGame:
             self._open_dialogs.pop(key, None)
         win = tk.Toplevel(parent if parent is not None else self.root)
         self._open_dialogs[key] = win
+        # The window this dialog belongs to, for _fit_dialog:
+        # transient dialogs inherit the parent's position, so a
+        # main window parked near a screen edge would otherwise
+        # push the dialog half off screen with it.
+        win._orbital_anchor = parent if parent is not None \
+            else self.root
         # Modal: the dialog stays on top of its parent and takes
         # all input until it is closed, so the main window cannot
         # be played on while any dialog is open.
@@ -5713,25 +6355,170 @@ class OrbitalGame:
         win.bind("<Destroy>", _forget)
         return win
 
+    def _fit_dialog(self, win):
+        """Put a finished dialog fully on screen. Centres it on
+        the window it belongs to (its anchor - see
+        _dialog_window) and clamps the position inside the
+        usable screen, so a dialog opened while the main window
+        sits near an edge can never end up off screen. A
+        _scrollable_dialog gets its canvas capped first (see
+        _fit_scrollable) so a dialog bigger than the usable
+        screen scrolls instead of spilling off the edges. A
+        plain dialog that still overflows is clamped to the
+        work area instead of spilling off it. Call after the
+        dialog's content is built, before the user sees it."""
+        win.update_idletasks()
+        wa = self._work_area()
+        max_w = wa[2] - wa[0] - 16
+        max_h = wa[3] - wa[1] - 16
+        canvas = getattr(win, "_orbital_canvas", None)
+        if canvas is not None:
+            self._fit_scrollable(win, canvas, max_w, max_h)
+            win.update_idletasks()
+        w = min(win.winfo_reqwidth(), max_w)
+        h = min(win.winfo_reqheight(), max_h)
+        anchor = getattr(win, "_orbital_anchor", None) or self.root
+        ax, ay = anchor.winfo_x(), anchor.winfo_y()
+        if ax < -10000 or ay < -10000:
+            ax, ay = 0, 0
+        aw = anchor.winfo_reqwidth()
+        ah = anchor.winfo_reqheight()
+        x = ax + (aw - w) // 2
+        y = ay + (ah - h) // 2
+        x = max(wa[0], min(x, wa[2] - w))
+        y = max(wa[1], min(y, wa[3] - h))
+        win.geometry("%dx%d+%d+%d" % (w, h, x, y))
+
+    def _scrollable_dialog(self, key, parent=None, padx=14, pady=12):
+        """Create a dialog whose content is built inside a scrolling
+        canvas from the start, and return (win, body, buttons):
+        build the content in body, put the fixed buttons in
+        buttons, and call _fit_dialog(win) when the content is
+        built. The scroll container MUST exist before the
+        content: Tk cannot re-parent a widget after creation -
+        pack/grid/place -in only change the packing context, the
+        window keeps the parent it was made with - so the old
+        _scroll_dialog, which tried to move finished content into
+        a canvas afterwards, left the content behind the canvas
+        and scrolled an empty frame (the Rewards dialog showed
+        a blank window with only a sliver of content peeking
+        through at the bottom). Returns (None, None, None) when
+        a window with this key is already open."""
+        win = self._dialog_window(key, parent)
+        if win is None:
+            return None, None, None
+        win.configure(bg="#0b1020")
+        buttons = tk.Frame(win, bg="#0b1020")
+        buttons.pack(side="bottom", fill="x")
+        wrap = tk.Frame(win, bg="#0b1020")
+        wrap.pack(side="top", fill="both", expand=True)
+        canvas = tk.Canvas(wrap, bg="#0b1020", highlightthickness=0)
+        scroll = tk.Scrollbar(wrap, orient="vertical",
+                              command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        inner = tk.Frame(canvas, bg="#0b1020")
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        body = tk.Frame(inner, bg="#0b1020")
+        body.pack(padx=padx, pady=pady)
+        canvas.pack(side="left", fill="both", expand=True)
+        win._orbital_canvas = canvas
+        win._orbital_scroll = scroll
+        win._orbital_inner = inner
+        win._orbital_body = body
+        win._orbital_buttons = buttons
+
+        def _on_inner_config(_event=None):
+            bbox = canvas.bbox("all")
+            if bbox:
+                canvas.configure(scrollregion=bbox)
+
+        inner.bind("<Configure>", _on_inner_config)
+
+        def _on_wheel(event):
+            d = getattr(event, "delta", 0)
+            if d:
+                canvas.yview_scroll(-1 if d > 0 else 1, "units")
+            return "break"
+
+        # Wheel events land on the widget under the cursor, so
+        # bind them on the whole dialog (events bubble up to
+        # the toplevel) - binding only the canvas would scroll
+        # only when the cursor is exactly over it.
+        for seq, fn in (("<MouseWheel>", _on_wheel),
+                        ("<Button-4>",
+                         lambda e: canvas.yview_scroll(-1, "units")),
+                        ("<Button-5>",
+                         lambda e: canvas.yview_scroll(1, "units"))):
+            win.bind(seq, fn)
+        return win, body, buttons
+
+    def _fit_scrollable(self, win, canvas, max_w, max_h):
+        """Size the scrolling canvas of a _scrollable_dialog so
+        the whole window fits the work area: the canvas is capped
+        at the content size or the work area minus the fixed
+        buttons, whichever is smaller, and the scrollbar appears
+        only when the content overflows. The buttons stay fixed
+        at the bottom and the content starts at the top."""
+        inner = win._orbital_inner
+        scroll = win._orbital_scroll
+        buttons = win._orbital_buttons
+        win.update_idletasks()
+        cw = inner.winfo_reqwidth()
+        ch = inner.winfo_reqheight()
+        bh = buttons.winfo_reqheight()
+        canvas_h = min(ch, max(100, max_h - bh))
+        canvas_w = min(cw, max_w)
+        if ch > canvas_h:
+            scroll.pack(side="right", fill="y")
+            if canvas_w + 13 > max_w:
+                canvas_w = max(100, max_w - 13)
+        else:
+            scroll.pack_forget()
+        canvas.configure(width=canvas_w, height=canvas_h)
+        if cw > canvas_w:
+            hscroll = tk.Scrollbar(canvas.master,
+                                   orient="horizontal",
+                                   command=canvas.xview)
+            canvas.configure(xscrollcommand=hscroll.set)
+            hscroll.pack(side="bottom", fill="x")
+        win.update_idletasks()
+        # The canvas was capped at the work area, but the window
+        # also holds the fixed buttons below it - without this
+        # the window ends up taller than the work area by exactly
+        # the buttons' height. Shrink the canvas by the excess:
+        # the window shrinks by the same amount, the buttons stay.
+        over_h = win.winfo_reqheight() - max_h
+        if over_h > 0:
+            canvas.configure(height=max(100, canvas_h - over_h))
+        over_w = win.winfo_reqwidth() - max_w
+        if over_w > 0:
+            canvas.configure(width=max(100, canvas_w - over_w))
+        win.update_idletasks()
+        bbox = canvas.bbox("all")
+        if bbox:
+            canvas.configure(scrollregion=bbox)
+        canvas.yview_moveto(0)
+
     def editor_help_dialog(self):
         """Show the editor help in a window (from the Help button)."""
-        win = self._dialog_window("editor_help")
+        win, body, buttons = self._scrollable_dialog(
+            "editor_help", padx=0, pady=0)
         if win is None:
             return
         win.title("Editor help")
         win.resizable(False, False)
-        win.configure(bg="#0b1020")
-        tk.Label(win, bg="#0b1020", fg=COLORS["text"],
+        tk.Label(body, bg="#0b1020", fg=COLORS["text"],
                  font=("Consolas", self.FS(11), "bold"),
                  text="Editor help").pack(padx=14, pady=(12, 2))
-        tk.Label(win, bg="#0b1020", fg=COLORS["dim"],
+        tk.Label(body, bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10)), justify="left",
                  wraplength=int(540 * self.S),
                  text=EDITOR_HELP_TEXT).pack(padx=14)
-        tk.Button(win, text="Close", command=win.destroy,
+        tk.Button(buttons, text="Close", command=win.destroy,
                   bg="#16213c", fg=COLORS["text"],
                   activebackground="#22335c", relief="flat",
                   padx=12, pady=4, takefocus=0).pack(pady=(8, 12))
+        self._fit_dialog(win)
 
     def new_level_editor(self):
         """Open a blank editor for a brand-new custom level.
@@ -5817,6 +6604,11 @@ class OrbitalGame:
         for p in ed["planets"][:24]:
             q = dict(p)
             q["label"] = str(q.get("label", ""))[:18]
+            if q.get("mass") == 1.0:
+                # mass 1.0 is the default and is dropped everywhere
+                # else (level_specs, codes) - don't let a saved
+                # level carry the redundant key.
+                del q["mass"]
             if "orbit" in q:
                 q["orbit"] = dict(q["orbit"])
             if "path" in q:
@@ -5999,6 +6791,7 @@ class OrbitalGame:
                   fg=COLORS["text"], activebackground="#22335c",
                   relief="flat", padx=12, pady=4,
                   takefocus=0).pack(pady=(0, 12))
+        self._fit_dialog(win)
         self.message = f"Share code for '{lv['name']}' copied to clipboard."
         if self.mode != "editor":
             self.sync_ui()
@@ -6185,6 +6978,7 @@ class OrbitalGame:
                   fg=COLORS["text"], activebackground="#22335c",
                   relief="flat", padx=12, pady=4,
                   takefocus=0).pack(side="left", padx=4)
+        self._fit_dialog(win)
         txt.focus_set()
 
     def levels_dialog(self):
@@ -6229,6 +7023,7 @@ class OrbitalGame:
             if locked:
                 cell.config(state="disabled")
             cell.grid(row=i // cols, column=i % cols, padx=2, pady=2)
+        self._fit_dialog(win)
 
     def stats_dialog(self):
         """Lifetime stats page: campaign totals plus the counters
@@ -6267,6 +7062,7 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10)),
                  text="\n".join(lines), justify="left").pack(
                      padx=14, pady=(0, 12))
+        self._fit_dialog(win)
 
     def backup_save(self):
         """Copy orbital_save.json into a backups folder next to the
@@ -6468,6 +7264,7 @@ class OrbitalGame:
                       bg="#16213c", fg=COLORS["text"],
                       activebackground="#22335c", relief="flat", padx=12,
                       pady=4, takefocus=0).pack(side="left", padx=4)
+            self._fit_dialog(dlg)
 
         def go_delete():
             i = selected()
@@ -6559,20 +7356,18 @@ class OrbitalGame:
                   fg=COLORS["text"], activebackground="#22335c",
                   relief="flat", padx=12, pady=4,
                   takefocus=0).pack(side="left", padx=4)
+        self._fit_dialog(win)
 
     def rewards_dialog(self):
         """Orbytes shop (probe colors 100, trail colors 50, particle
         colors 25 orbytes each) and the achievements list. Orbytes
         come from campaign wins - more stars and later missions pay
         more, and replays count."""
-        win = self._dialog_window("rewards")
+        win, body, buttons = self._scrollable_dialog("rewards")
         if win is None:
             return
         win.title("Rewards")
         win.resizable(False, False)
-        win.configure(bg="#0b1020")
-        body = tk.Frame(win, bg="#0b1020")
-        body.pack(padx=14, pady=12)
 
         def build():
             for w in body.winfo_children():
@@ -6713,10 +7508,11 @@ class OrbitalGame:
                          ).pack(anchor="w")
 
         build()
-        tk.Button(win, text="Close", command=win.destroy, bg="#16213c",
+        tk.Button(buttons, text="Close", command=win.destroy, bg="#16213c",
                   fg=COLORS["text"], activebackground="#22335c",
                   relief="flat", padx=12, pady=4,
                   takefocus=0).pack(pady=(0, 12))
+        self._fit_dialog(win)
 
     def clear_ghost(self):
         """Remove the saved best-run ghost line for the open level.
@@ -6858,6 +7654,7 @@ class OrbitalGame:
                   fg=COLORS["text"], activebackground="#22335c",
                   relief="flat", padx=12, pady=4,
                   takefocus=0).pack(side="left", padx=4)
+        self._fit_dialog(win)
 
     @staticmethod
     def _ed_sync_orbit_pos(p):
@@ -7056,6 +7853,7 @@ class OrbitalGame:
         self._ed_path_spd_changed()
         self._ed_pulse_changed()
         self._ed_size_changed()
+        self._ed_mass_changed()
 
     def _ed_sync_speed_boxes(self):
         """Show the selected motion's speeds in the boxes (called on
@@ -7308,6 +8106,79 @@ class OrbitalGame:
         if cur is None or abs(cur - val) > 1e-9:
             self.ed_size.delete(0, "end")
             self.ed_size.insert(0, "%g" % val)
+
+    def _ed_mass_target(self):
+        """The selected planet the Mass box edits, or None: only
+        a planet (round or shaped) has a mass."""
+        ed = self.editor
+        if ed is None:
+            return None
+        sel = ed.get("sel")
+        if sel is None or sel[0] != "planet":
+            return None
+        idx = sel[1]
+        if not isinstance(idx, int) or not 0 <= idx < len(ed["planets"]):
+            return None
+        return idx
+
+    def _ed_mass_get(self, idx):
+        """The selected planet's current mass multiplier."""
+        return planet_mass(self.editor["planets"][idx])
+
+    def _ed_mass_changed(self):
+        """Commit the Mass box: clamp out-of-range values into
+        0.1..10.0 and store the setting on the planet, or reset
+        the box to the current value on unparseable/non-finite
+        input (same pattern as the Size box - inf/nan are
+        rejected, not silently defaulted). Back to 1.0 drops the
+        "mass" key, so the planet reads as a normal one."""
+        idx = self._ed_mass_target()
+        if idx is None:
+            return
+        try:
+            v = float(self.ed_mass.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self.ed_mass.delete(0, "end")
+            self.ed_mass.insert(0, "%.2f" % self._ed_mass_get(idx))
+            return
+        new = round(_clamp_r(v, MASS_MIN, MASS_MAX, MASS_DEFAULT), 2)
+        shown = float("%.2f" % self._ed_mass_get(idx))
+        if new == shown:
+            return
+        self.ed_push_undo()
+        if new == MASS_DEFAULT:
+            self.editor["planets"][idx].pop("mass", None)
+        else:
+            self.editor["planets"][idx]["mass"] = new
+        self.ed_dirty = True
+        self.ed_mass.delete(0, "end")
+        self.ed_mass.insert(0, "%.2f" % new)
+
+    def _ed_sync_mass_box(self):
+        """Show the selected planet's mass in the Mass box
+        (called on every editor redraw, like the Size box).
+        No planet selected: greyed out and blank; a box the
+        user is typing in is left alone."""
+        idx = self._ed_mass_target()
+        if idx is None:
+            self.ed_mass.config(state="normal")
+            if self.root.focus_get() is not self.ed_mass:
+                self.ed_mass.delete(0, "end")
+            self.ed_mass.config(state="disabled")
+            return
+        self.ed_mass.config(state="normal")
+        if self.root.focus_get() is self.ed_mass:
+            return   # don't fight the user's typing
+        val = self._ed_mass_get(idx)
+        try:
+            cur = float(self.ed_mass.get())
+        except Exception:
+            cur = None
+        if cur is None or abs(cur - val) > 1e-9:
+            self.ed_mass.delete(0, "end")
+            self.ed_mass.insert(0, "%.2f" % val)
 
     def _rotate_deg(self):
         """The Rotate tool's angle in degrees: the saved setting,
@@ -7591,6 +8462,7 @@ class OrbitalGame:
         self._ed_sync_speed_boxes()
         self._ed_sync_pulse_box()
         self._ed_sync_size_box()
+        self._ed_sync_mass_box()
         self._ed_sync_rotate_deg_box()
 
     def _ed_press_inner(self, gx, gy, shift=False):
@@ -9383,6 +10255,7 @@ class OrbitalGame:
         self._ed_sync_speed_boxes()
         self._ed_sync_pulse_box()
         self._ed_sync_size_box()
+        self._ed_sync_mass_box()
         self._ed_sync_rotate_deg_box()
         self._ed_sync_core_numbered_box()
         c = self.canvas
@@ -10463,7 +11336,14 @@ def main():
         focus_existing_window()
         return
     root = tk.Tk()
-    OrbitalGame(root)
+    # Keep the window hidden until the game is built and the
+    # startup scale guard has run: building at a saved 2.00x and
+    # then shrinking would otherwise show a huge window for a
+    # frame first (the same ghost the rebuild hiding fixes).
+    root.withdraw()
+    game = OrbitalGame(root)
+    game._clamp_scales_to_screen()
+    root.deiconify()
     root.mainloop()
 
 

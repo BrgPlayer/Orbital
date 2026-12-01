@@ -118,7 +118,11 @@ orbytes and probe colors, your achievements, and your settings.)
   resizable: mouse-wheel over one with the Select tool, or type an
   exact size in the **Size** box (cores/fuel 5–100, wormholes 5–60,
   docks 10–100, pads 5–60). Planets resize up to r=100, and a shape
-  drawn bigger than the cap finishes at exactly r=100. The editor
+  drawn bigger than the cap finishes at exactly r=100. Planets can also
+  have a **Mass** multiplier (0.1× to 10×, 1.0× is normal) — type it in
+  the **Mass** box next to Size; a heavier planet pulls harder (and a
+  repulsor pushes harder) without looking any bigger. Mass is saved with
+  the level and travels through share codes. The editor
   opens from your own levels: **My levels** has a **New level** button, or
   open a saved level and press **Editor** — it stays greyed out on the
   default missions. Open one of your saved levels and
@@ -175,19 +179,22 @@ orbytes and probe colors, your achievements, and your settings.)
   burns, orbytes earned and spent), and **Backup save** copies your
   save into a `backups` folder next to the game. Pop-up windows
   (Levels, Stats, My levels, Rewards, Share, Paste) are modal — they
-  stay on top until you close them.
+  stay on top until you close them, and are kept fully on screen
+  (the tall ones scroll).
 - **Share level** turns the open mission (or the one you're building
   in the editor) into a short text code on your clipboard. Send it to
   anyone who has Orbital; they press **Paste level**, paste the code,
   and the mission is saved into their game for 200 orbytes. Paste level remembers the
   last 8 codes you imported — double-click one to load it again.
-- The **Window 1× / 1.25× / 1.5×** buttons scale the whole window (the layout
-  stays fixed at each size). The **Text 1× / 1.25× / 1.5×** buttons scale
-  the game text — mission text, HUD, planet labels, and the buttons and
-  checkboxes too. The two bars that already fill the window at 1× text
-  split into two rows when text is bigger than 1×, so the layout still
-  fits. Both scales live in their own row, and the
-  active choice in each is highlighted. Preview, Sound, Ghosts, and both
+- The **Window** and **Text** sizes are boxes you can type into (1.00× to
+  2.00×, in hundredths — 2.12× works, 2.123× doesn't), each with a slider
+  beside it: drag the slider and the box follows, type a value and the
+  slider follows. A size never grows the window past the screen — it
+  stops at the biggest size that still fits the usable screen (below
+  the taskbar, window frame included). Changing a size mid-flight is
+  refused until the flight is finished or reset. The bars that already
+  fill the window at 1× text split into two rows when text is bigger
+  than 1×, so the layout still fits. Preview, Sound, Ghosts, and both
   scales are remembered between launches.
 - The options row holds the rest: **Orbit paths** draws the orbit
   circles and patrol routes of moving planets on the field; **Labels**
@@ -204,8 +211,9 @@ orbytes and probe colors, your achievements, and your settings.)
 
 - `CONFIG` at the top of `orbital.py`: field size, power range, burn
   strength, dock radius, flight timeout, gravity softening. Gravity
-  scales with planet size: `mu = GRAV_K * radius^2` (GRAV_K = 450), so
-  bigger planets always pull harder; enforced when a level loads.
+  scales with planet size and mass: `mu = GRAV_K * radius^2 * mass`
+  (GRAV_K = 450, mass 0.1–10.0, default 1.0), so bigger or heavier
+  planets always pull harder; enforced when a level loads.
 - `LEVELS`: the 60 mission layouts — planet positions, sizes, labels
   and colors (a planet can carry an `orbit` to make it move in a
   circle, a `path` to make it patrol a route, a `shape` to make it a
