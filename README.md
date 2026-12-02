@@ -107,7 +107,7 @@ orbytes and probe colors, your achievements, and your settings.)
 - **Editor** lets you build your own missions: place planets (drag to
   move, mouse wheel to resize), start pad, dock, cores, wormholes, and
   fuel canisters, set par and burns, then playtest or save them —
-  saved levels live in the pager after the campaign. The **Rotate**
+  saved levels live in the pager after the campaign. A level can have up to four start pads and four docks — the **Probes** box sets how many launch, **Probe par** how few must dock to finish, and **Mode** whether they fly one at a time or all at once. The **Rotate**
   tool turns a shaped planet or barrier around its centre (15° per
   click, Shift reverses, mouse wheel also rotates); wormhole pairs
   turn around their midpoint, and moving items turn along their
@@ -163,7 +163,7 @@ orbytes and probe colors, your achievements, and your settings.)
   The Orbit and Path tools also work on barriers, cores, and fuel
   canisters, so walls and pickups can move too. The **Orbit spd** and
   **Path spd** boxes set the speed of whatever is selected, and the
-  **Time** field sets a per-level flight limit (10-60 seconds,
+  **Time** field sets a per-level flight limit (10-120 seconds,
   default 25), like Par and Burns. The **Description** field under the toolbar sets the
   mission's subtitle — the line shown under the mission name — so a
   level you share can carry a note from whoever made it.

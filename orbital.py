@@ -1209,6 +1209,34 @@ def _valid_scale(value, default=1.0):
     return round(max(SCALE_MIN, min(SCALE_MAX, v)), 2)
 
 
+def _guard_list(raw):
+    """A save field that must be a list: anything else reads as []."""
+    return raw if isinstance(raw, list) else []
+
+
+def _record_ints(raw, lo=None, hi=None):
+    """A record map (stars/cores/flybys) read from a save: keep only
+    entries whose value parses as an int, clamped into [lo, hi].
+    A wrong-typed field reads as an empty map instead of wiping
+    the whole save (dict("junk") used to kill the load)."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for k, v in raw.items():
+        if isinstance(v, bool):
+            continue
+        try:
+            iv = int(v)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if lo is not None and iv < lo:
+            iv = lo
+        if hi is not None and iv > hi:
+            iv = hi
+        out[k] = iv
+    return out
+
+
 def core_r(entry, default=CORE_RADIUS):
     """A core's collection radius: its "r" when set, else 19."""
     if isinstance(entry, dict) and "r" in entry:
@@ -2342,7 +2370,7 @@ def code_to_level(code):
         lv["core_order"] = True
     if data.get("time_limit") is not None:
         lv["time_limit"] = float(_code_num(data.get("time_limit"),
-                                           10, 60, "time limit"))
+                                           10, 120, "time limit"))
     return lv
 
 
@@ -2968,7 +2996,7 @@ class OrbitalGame:
             "<FocusOut>", lambda _e: self._ed_rotate_deg_changed())
         self.ed_rotate_deg.bind(
             "<Return>", lambda _e: self._ed_rotate_deg_changed())
-        # Time: the flight clock for this level (10-60 s, 25 by
+        # Time: the flight clock for this level (10-120 s, 25 by
         # default) - it lives here, not on the tools row, because
         # that row is already full at 1x text
         tk.Label(self.ed_sub_row, text="Time:", bg="#0b1020",
@@ -2976,7 +3004,7 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10))).pack(side="left",
                                                       padx=(2, 2))
         self.ed_time = tk.Spinbox(
-            self.ed_sub_row, from_=10, to=60, width=2,
+            self.ed_sub_row, from_=10, to=120, width=3,
             bg="#16213c", fg=COLORS["text"], relief="flat",
             font=("Consolas", self.FS(10)))
         self.ed_time.pack(side="left")
@@ -3581,6 +3609,7 @@ class OrbitalGame:
     def _rebuild_ui_inner(self):
         """The rebuild itself (see _rebuild_ui for the hiding)."""
         keep = self.level_i
+        mode_keep = self.mode
         sess_keep = list(self.session_levels)
         pt_keep = self._playtest_pos
         ed_keep = None
@@ -3589,7 +3618,8 @@ class OrbitalGame:
                        self.ed_burns.get(), self.ed_tool.get(),
                        self.ed_sub.get(), self.ed_time.get(),
                        self.ed_probes.get(), self.ed_probe_par.get(),
-                       self.ed_probe_mode.get())
+                       self.ed_probe_mode.get(),
+                       self._ed_undo, self._ed_redo)
         for w in self.root.winfo_children():
             w.destroy()
         self.__init__(self.root)
@@ -3601,14 +3631,35 @@ class OrbitalGame:
             # Back into the editor with the work in progress intact -
             # a scale change must never silently throw it away.
             self.editor = ed_keep[0]
-            self.enter_editor()
+            if mode_keep == "editor":
+                self.enter_editor()
+            else:
+                # Playtesting: the editor dict survives so Playtest
+                # -> Editor returns to the same work, but the
+                # rebuild must not yank the player out of the
+                # playtest - the mode stays "play" and the editor
+                # bars stay packed-forgot. Only the entry values,
+                # the tool and the undo stacks are restored below.
+                # The canvas keeps the focus it had for aiming.
+                self.canvas.focus_set()
             self.ed_name.delete(0, "end")
             self.ed_name.insert(0, ed_keep[1])
             self.ed_par.delete(0, "end")
             self.ed_par.insert(0, ed_keep[2])
             self.ed_burns.delete(0, "end")
             self.ed_burns.insert(0, ed_keep[3])
-            self.ed_tool.set(ed_keep[4])
+            # The ed_tool write-trace fires on every set, even one
+            # that restores the same tool - and _ed_tool_changed
+            # drops half-drawn work on a real tool switch (a
+            # same-value write is a no-op for the clears). Guard
+            # the restore so a scale change mid-draw keeps the work
+            # in progress. The try/finally keeps the guard from
+            # ever leaking, even if the set raises.
+            self._ed_restoring_tool = True
+            try:
+                self.ed_tool.set(ed_keep[4])
+            finally:
+                self._ed_restoring_tool = False
             self.ed_sub.delete(0, "end")
             self.ed_sub.insert(0, ed_keep[5])
             self.ed_time.delete(0, "end")
@@ -3618,6 +3669,27 @@ class OrbitalGame:
             self.ed_probe_par.delete(0, "end")
             self.ed_probe_par.insert(0, ed_keep[8])
             self.ed_probe_mode.set(ed_keep[9])
+            # The undo/redo stacks too: __init__ re-runs above and
+            # resets them to empty, so a scale change mid-edit used
+            # to silently throw the whole Ctrl+Z history away.
+            self._ed_undo = ed_keep[10]
+            self._ed_redo = ed_keep[11]
+            if mode_keep == "editor" \
+                    and not getattr(self, "_probe_no_draw", False):
+                # Sync the toolbar buttons right away. They are
+                # created with Tk's default state/text and the only
+                # other sync is draw_editor() on the next tick, so
+                # without this they read stale for one frame after
+                # a rebuild (Undo/Redo/Rename enabled with empty
+                # stacks and no selection, Save without its price
+                # label on a new level). Skipped on probe rebuilds:
+                # draw_editor() redraws the editor canvas, and a
+                # probe must not draw anything - the final full
+                # rebuild is where the sync happens. Also skipped
+                # while playtesting: draw_editor() wipes the canvas
+                # and redraws it as the editor, which would throw
+                # the playtest level away.
+                self.draw_editor()
         self._fit_window()
 
     def apply_scale(self, scale):
@@ -3721,15 +3793,21 @@ class OrbitalGame:
             if data.get("v") not in (2, 3, 4):
                 data["stars"] = {}   # missions changed in v2; unlocks only
             out = dict(fresh)
-            out["unlocked"] = max(0, min(int(data.get("unlocked", 0)),
-                                         len(LEVELS) - 1))
-            out["stars"] = dict(data.get("stars", {}))
+            try:
+                out["unlocked"] = max(0, min(int(data.get("unlocked", 0)),
+                                             len(LEVELS) - 1))
+            except (TypeError, ValueError, OverflowError):
+                out["unlocked"] = 0
+            out["stars"] = _record_ints(data.get("stars", {}), 0, 3)
             if data.get("v") in (3, 4):
-                out["cores"] = dict(data.get("cores", {}))
+                out["cores"] = _record_ints(data.get("cores", {}), 0, None)
             if data.get("v") == 4:
-                out["flybys"] = dict(data.get("flybys", {}))
+                out["flybys"] = _record_ints(data.get("flybys", {}), 0, None)
                 times = {}
-                for k, v in data.get("times", {}).items():
+                _raw_times = data.get("times", {})
+                if not isinstance(_raw_times, dict):
+                    _raw_times = {}
+                for k, v in _raw_times.items():
                     try:
                         fv = float(v)
                     except (TypeError, ValueError):
@@ -3743,7 +3821,10 @@ class OrbitalGame:
                 # list; those migrate to a single segment. Anything else
                 # is dropped, not crashed on.
                 ghosts = {}
-                for key, gh in data.get("ghost", {}).items():
+                _raw_ghost = data.get("ghost", {})
+                if not isinstance(_raw_ghost, dict):
+                    _raw_ghost = {}
+                for key, gh in _raw_ghost.items():
                     if not isinstance(gh, dict):
                         continue
                     segs = gh.get("segs")
@@ -3779,7 +3860,10 @@ class OrbitalGame:
                         continue
                 out["ghost"] = ghosts
                 custom = []
-                for lv in data.get("custom", []):
+                _raw_custom = data.get("custom", [])
+                if not isinstance(_raw_custom, list):
+                    _raw_custom = []
+                for lv in _raw_custom:
                     if isinstance(lv, dict) and "start" in lv \
                             and "target" in lv \
                             and isinstance(lv.get("planets"), list) \
@@ -3815,8 +3899,11 @@ class OrbitalGame:
                         out[field] = shifted
                 out["campaign_len"] = len(LEVELS)
                 # Recently pasted / imported level codes, newest first.
+                _raw_codes = data.get("recent_codes", [])
+                if not isinstance(_raw_codes, list):
+                    _raw_codes = []
                 out["recent_codes"] = [
-                    str(c) for c in data.get("recent_codes", [])
+                    str(c) for c in _raw_codes
                     if isinstance(c, str) and c.startswith(LEVEL_CODE_PREFIX)
                 ][:8]
                 # Records keyed past the last persistent level are
@@ -3852,14 +3939,15 @@ class OrbitalGame:
                     out["orbytes"] = max(0, int(data.get("orbytes", 0)))
                 except (TypeError, ValueError):
                     out["orbytes"] = 0
-                out["colors"] = [c for c in data.get("colors", [])
-                                 if isinstance(c, str)
-                                 and c in PROBE_COLOR_HEX]
+                out["colors"] = [c for c in _guard_list(
+                    data.get("colors", []))
+                    if isinstance(c, str)
+                    and c in PROBE_COLOR_HEX]
                 out["trail_colors"] = [
-                    c for c in data.get("trail_colors", [])
+                    c for c in _guard_list(data.get("trail_colors", []))
                     if isinstance(c, str) and c in PROBE_COLOR_HEX]
                 out["particle_colors"] = [
-                    c for c in data.get("particle_colors", [])
+                    c for c in _guard_list(data.get("particle_colors", []))
                     if isinstance(c, str) and c in PROBE_COLOR_HEX]
                 valid_probe = set(PROBE_COLOR_HEX.values()) \
                     | {COLORS["probe"]}
@@ -3872,9 +3960,12 @@ class OrbitalGame:
                 pc2 = str(data.get("particle_color", COLORS["probe"]))
                 out["particle_color"] = pc2 if pc2 in valid_probe \
                     else COLORS["probe"]
+                _raw_ach = data.get("achievements", {})
+                if not isinstance(_raw_ach, dict):
+                    _raw_ach = {}
                 out["achievements"] = {
                     k: True
-                    for k, v in data.get("achievements", {}).items()
+                    for k, v in _raw_ach.items()
                     if k in ACHIEVEMENT_TITLES and v}
                 # Lifetime stats: keep only known keys with int
                 # values >= 0; anything else (or a missing key) is 0.
@@ -3914,8 +4005,11 @@ class OrbitalGame:
                     if 1 <= rd <= 180 else 15
             return out
         except Exception:
-            # A save with wrong-typed fields is corrupt; starting
-            # fresh beats crashing on the title screen.
+            # Last resort for a save whose structure is broken in a
+            # way no per-field guard covers: starting fresh beats
+            # crashing on the title screen. A wrong-typed single
+            # field never reaches here - each field above has its
+            # own guard and drops to its default instead.
             return fresh
 
     def store_save(self):
@@ -4089,8 +4183,8 @@ class OrbitalGame:
         self.fuel = [(mover_at(sp, 0.0)[0], mover_at(sp, 0.0)[1], False)
                      for sp in self.fuel_specs]
         # a level may set its own flight clock: 25 s by default, the
-        # editor's Time field (10-60) when it says otherwise
-        self.time_limit = max(10.0, min(60.0, float(
+        # editor's Time field (10-120) when it says otherwise
+        self.time_limit = max(10.0, min(120.0, float(
             lv.get("time_limit", FLIGHT_TIMEOUT))))
         # Fuel canisters raise the burn budget for this run only.
         self.burns_cap = int(lv["max_burns"])
@@ -6582,7 +6676,7 @@ class OrbitalGame:
             time_limit = float(self.ed_time.get())
         except Exception:
             time_limit = FLIGHT_TIMEOUT
-        time_limit = max(10.0, min(60.0, time_limit))
+        time_limit = max(10.0, min(120.0, time_limit))
         try:
             probes = int(self.ed_probes.get())
         except Exception:
@@ -9620,19 +9714,58 @@ class OrbitalGame:
         and any half-placed wormhole mouth or custom shape. A real
         tool switch also drops the selection and any in-progress drag
         (they belong to the old tool); restoring the same tool after
-        a UI rebuild does not."""
+        a UI rebuild does not, and neither does writing the same
+        tool again (e.g. clicking the already-active toolbar button
+        - Tk's radiobutton invoke() writes the variable even when
+        the value is unchanged, so the write trace fires)."""
         ed = self.editor
-        if ed is None:
-            return
         cur = self.ed_tool.get()
+        if ed is None:
+            # No editor open: nothing to clear, but still record
+            # the tool, so the first write after re-entry compares
+            # against what was last written instead of a stale
+            # value (a real switch after re-entry clears, a
+            # same-value write keeps the work).
+            self._ed_prev_tool = cur
+            return
+        if getattr(self, "_ed_restoring_tool", False):
+            # A UI rebuild restores the tool with ed_tool.set() -
+            # that is not a tool switch, so the half-drawn work
+            # stays. Still record the tool, so the next real switch
+            # compares against it, and mark the editor dirty as
+            # any tool write does.
+            self._ed_prev_tool = cur
+            self.ed_dirty = True
+            return
         prev = getattr(self, "_ed_prev_tool", None)
         if prev is None:
+            # First-ever write: there is no previous tool to
+            # compare against, so this cannot be a switch - keep
+            # any half-drawn work, the selection and the drag.
+            # Still mark the editor dirty, as any tool write does.
+            # (The guarded rebuild restore above returns before
+            # reaching here, so this does not change its
+            # behaviour.)
             self._ed_prev_tool = cur
+            self.ed_dirty = True
+            return
         elif cur != prev:
             self._ed_prev_tool = cur
             ed["sel"] = None
             ed["motion_sel"] = None
             ed["drag"] = None
+        else:
+            # Same tool written again - e.g. clicking the
+            # already-active toolbar button: Tk's radiobutton
+            # invoke() writes the variable even when the value
+            # is unchanged, so the write trace fires. That is
+            # not a tool switch: keep the half-drawn work, the
+            # selection and the drag. Still mark the editor
+            # dirty, as any tool write does. (The guarded
+            # rebuild restore above returns before reaching
+            # here, so this does not change its behaviour.)
+            self.ed_dirty = True
+            return
         ed["worm_next"] = None
         ed["orbit_next"] = None
         ed["path_next"] = None
@@ -11270,10 +11403,42 @@ def generate_random_level():
         if fuel:
             level["fuel"] = fuel
         return level
-    lv = dict(LEVELS[0])   # fallback: a renamed First Light
-    lv["name"] = f"Random #{seed}"
-    lv["sub"] = "A generated mission - verified beatable before it reached you."
-    return lv
+    return _fallback_random_level(seed)
+
+
+def _fallback_random_level(seed):
+    """The Random generator's last resort, used when 80 layouts in a
+    row fail to place: a fixed, deliberately easy 2-planet level
+    instead of a renamed campaign mission. The old fallback returned
+    M1 (1 planet), which broke the generator's own 2-5 planet
+    contract. The layout is a straight horizontal shot - start
+    (70, 300) to station (890, 300) at power 150, cores on the line
+    - with both planets parked well off the line, so the line docks
+    with all 3 cores. Each candidate geometry is flown with
+    _dense_flight before it is returned; if the sim ever refuses
+    them all (it cannot in live play - the geometries are fixed),
+    the last one is returned anyway, still a 2-planet level."""
+    start = (70, 300)
+    station = (890, 300)
+    cores = [[300, 300], [520, 300], [740, 300]]
+    specs = None
+    for top_y, bot_y in ((110, 490), (90, 510), (70, 530)):
+        specs = [{"x": 320, "y": top_y, "r": 20,
+                  "color": PLANET_COLORS[0], "label": "R1"},
+                 {"x": 640, "y": bot_y, "r": 20,
+                  "color": PLANET_COLORS[1], "label": "R2"}]
+        outcome, _pts, got = _dense_flight(
+            specs, start, 150.0, 0.0, station,
+            cores=[tuple(c) for c in cores], seconds=12.0)
+        if outcome == "dock" and all(got):
+            break
+    max_burns = max(3, len(specs))
+    return {"name": f"Random #{seed}",
+            "sub": "A generated mission - verified beatable "
+                   "before it reached you.",
+            "start": start, "target": station,
+            "par": max_burns // 2, "max_burns": max_burns,
+            "planets": specs, "cores": cores}
 
 
 _instance_lock = None
