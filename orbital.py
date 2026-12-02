@@ -2481,6 +2481,12 @@ EDITOR_HELP_TEXT = (
     "shape out of the middle of a big one leaves a ring. "
     "Double-click a planet to rename it. "
     "Ctrl+Z undoes the last change, Ctrl+Y redoes it. "
+    "Copy, Paste and Duplicate (Copy/Paste/Duplicate buttons, or "
+    "Ctrl+C / Ctrl+V / Ctrl+D): copy the selected planet, pad, "
+    "dock, core, fuel, wormhole or wall, then paste a copy a "
+    "little to the side - Duplicate does both in one step. A "
+    "pasted planet gets a fresh name, a pasted core collects in "
+    "any order, and each kind stops at its own cap. "
     "Numbered (Probes row): tick it with a core selected and that "
     "core takes the next number in sequence - numbered cores must "
     "be collected in that order, the number shows on each one, "
@@ -2536,6 +2542,13 @@ class OrbitalGame:
         self.editor = None
         self._ed_undo = []           # editor snapshots for Ctrl+Z
         self._ed_redo = []           # editor snapshots for Ctrl+Y
+        self._ed_clipboard = None    # editor clipboard: (kind, item)
+                                     # for Copy / Paste / Duplicate
+        self._ed_box_synced = {}     # box name -> selection key the
+                                     # box was last synced for, so a
+                                     # commit never writes a value
+                                     # that belongs to another
+                                     # selection (see _ed_box_stale)
         self.session_levels = []     # generated missions (not persisted)
         self._open_dialogs = {}      # key -> open Toplevel, so each
         # dialog button opens at most one window (see _dialog_window)
@@ -3110,6 +3123,28 @@ class OrbitalGame:
                             padx=2, pady=3, takefocus=0)
             btn.pack(side="left", padx=1)
 
+        # Copy / Paste / Duplicate: the editor clipboard, on a row
+        # of its own below the Probes row. The Probes row is already
+        # 1198 of 1200 px at window 1.25x / text 1.5x, so three more
+        # buttons in it would blow the 1200 px editor width; a row
+        # of its own grows the window taller instead of wider (the
+        # same reason the Probes row is a row of its own).
+        self.ed_clip_row = tk.Frame(root, bg="#0b1020")
+        for text, cmd in (("Copy (Ctrl+C)", self._ed_copy),
+                          ("Paste (Ctrl+V)", self._ed_paste),
+                          ("Duplicate (Ctrl+D)", self._ed_duplicate)):
+            btn = tk.Button(self.ed_clip_row, text=text, command=cmd,
+                            bg="#16213c", fg=COLORS["text"],
+                            activebackground="#22335c", relief="flat",
+                            padx=2, pady=3, takefocus=0)
+            btn.pack(side="left", padx=1)
+            if text.startswith("Copy"):
+                self.ed_copy_btn = btn
+            elif text.startswith("Paste"):
+                self.ed_paste_btn = btn
+            else:
+                self.ed_duplicate_btn = btn
+
         # result overlay (hidden until a run ends)
         self.overlay = tk.Frame(root, bg="#101a30", bd=2, relief="ridge")
         self.ov_kicker = tk.Label(self.overlay, bg="#101a30",
@@ -3155,6 +3190,17 @@ class OrbitalGame:
         self._key("<Control-Z>", self.ed_undo)
         self._key("<Control-y>", self.ed_redo)
         self._key("<Control-Shift-Z>", self.ed_redo)
+        # Editor clipboard: copy / paste / duplicate the selection.
+        # _key keeps them silent in text fields, so Ctrl+C / Ctrl+V
+        # still copy and paste text in the name and description
+        # boxes (and Ctrl+D does nothing there, instead of
+        # duplicating a planet while the player is typing).
+        self._key("<Control-c>", self._ed_copy)
+        self._key("<Control-C>", self._ed_copy)
+        self._key("<Control-v>", self._ed_paste)
+        self._key("<Control-V>", self._ed_paste)
+        self._key("<Control-d>", self._ed_duplicate)
+        self._key("<Control-D>", self._ed_duplicate)
         self._key("<Delete>", self.ed_delete_selection)
         self._key("<BackSpace>", self.ed_delete_selection)
         self._key("<KeyPress-n>", lambda: self.goto(self.level_i + 1))
@@ -3619,7 +3665,7 @@ class OrbitalGame:
                        self.ed_sub.get(), self.ed_time.get(),
                        self.ed_probes.get(), self.ed_probe_par.get(),
                        self.ed_probe_mode.get(),
-                       self._ed_undo, self._ed_redo)
+                       self._ed_undo, self._ed_redo, self._ed_clipboard)
         for w in self.root.winfo_children():
             w.destroy()
         self.__init__(self.root)
@@ -3674,6 +3720,10 @@ class OrbitalGame:
             # to silently throw the whole Ctrl+Z history away.
             self._ed_undo = ed_keep[10]
             self._ed_redo = ed_keep[11]
+            # The clipboard too: __init__ re-runs above and resets
+            # it to None, so a scale change mid-edit used to
+            # silently throw the copy away.
+            self._ed_clipboard = ed_keep[12]
             if mode_keep == "editor" \
                     and not getattr(self, "_probe_no_draw", False):
                 # Sync the toolbar buttons right away. They are
@@ -6362,6 +6412,10 @@ class OrbitalGame:
         if self.editor is None:
             lv = self.lv
             self.editor = self._fresh_editor(lv)
+            # a fresh editor means fresh box tracking: keys recorded
+            # for the old editor's items would collide with the new
+            # one's same-index items and commit stale box values
+            self._ed_box_synced = {}
             self.editor["_src_idx"] = self.level_i
             self._playtest_pos = None
             # a fresh edit starts with a fresh undo history
@@ -6401,6 +6455,7 @@ class OrbitalGame:
             self.ed_bar2.pack(fill="x", before=self.canvas)
         self.ed_sub_row.pack(fill="x", before=self.canvas)
         self.ed_probe_row.pack(fill="x", before=self.canvas)
+        self.ed_clip_row.pack(fill="x", before=self.canvas)
         self.hud1.config(text="Level Editor")
         self.hud2.config(text="  Build a mission, then Playtest it or "
                               "Save level to keep it.")
@@ -6641,6 +6696,7 @@ class OrbitalGame:
             self.ed_bar2.pack_forget()
         self.ed_sub_row.pack_forget()
         self.ed_probe_row.pack_forget()
+        self.ed_clip_row.pack_forget()
         self.canvas.focus_set()
         # Exit leaves without saving, so the in-memory edit goes
         # away with it: without this, opening the editor on another
@@ -6756,6 +6812,7 @@ class OrbitalGame:
             self.ed_bar2.pack_forget()
         self.ed_sub_row.pack_forget()
         self.ed_probe_row.pack_forget()
+        self.ed_clip_row.pack_forget()
         self.canvas.focus_set()
         self.load_level(idx)
         self._fit_window()
@@ -6834,6 +6891,7 @@ class OrbitalGame:
             self.ed_bar2.pack_forget()
         self.ed_sub_row.pack_forget()
         self.ed_probe_row.pack_forget()
+        self.ed_clip_row.pack_forget()
         self.canvas.focus_set()
         self.load_level(saved_idx)
         self.message = saved_msg
@@ -7661,6 +7719,10 @@ class OrbitalGame:
             "planets": [{"x": 480, "y": 300, "r": 30,
                          "color": PLANET_COLORS[0], "label": "P1"}],
             "cores": [], "wormholes": [], "barriers": []})
+        # same as enter_editor: a fresh editor means fresh box
+        # tracking, or the old editor's keys collide with the new
+        # one's same-index items and commit stale box values
+        self._ed_box_synced = {}
         self.editor["_src_idx"] = (len(LEVELS) + keep_idx) \
             if keep_idx is not None else None
         # The playtest slot is NOT reset here: clearing only wipes
@@ -7910,9 +7972,27 @@ class OrbitalGame:
                             return mv
         return None
 
+    def _ed_box_stale(self, name, key):
+        """True when the named editor box was last synced for a
+        different target than `key` (or was never synced): the
+        value sitting in the box belongs to another selection -
+        a paste picks a new item without a redraw, so the boxes
+        still show the old selection's values - and committing it
+        would silently resize the new item and push undo steps
+        for a change nobody made. The caller resets the box to
+        the current target instead. A typed value is unaffected:
+        typing never changes the selection, so the key still
+        matches and the value commits as before."""
+        return self._ed_box_synced.get(name) != key
+
     def _ed_orbit_spd_changed(self):
         tgt = self._ed_motion_target("orbit")
         if tgt is None:
+            return
+        ed = self.editor
+        if self._ed_box_stale("orbit",
+                              ("orbit", ed.get("motion_sel"))):
+            self._ed_sync_speed_boxes()
             return
         try:
             v = float(self.ed_orbit_spd.get())
@@ -7928,6 +8008,11 @@ class OrbitalGame:
         tgt = self._ed_motion_target("path")
         if tgt is None:
             return
+        ed = self.editor
+        if self._ed_box_stale("path",
+                              ("path", ed.get("motion_sel"))):
+            self._ed_sync_speed_boxes()
+            return
         try:
             v = float(self.ed_path_spd.get())
         except Exception:
@@ -7942,7 +8027,13 @@ class OrbitalGame:
         """Write both speed boxes and the pulse box into the editor
         dict. A typed value only reaches the dict on Enter /
         focus-out, so Save and Playtest commit first - otherwise a
-        typed speed would be silently dropped."""
+        typed speed would be silently dropped. A box whose value
+        belongs to another selection is NOT committed: each
+        *_changed handler checks the box against the target it was
+        last synced for and resets it instead (see
+        _ed_box_stale) - a paste picks a new selection without a
+        redraw, and committing the old selection's box values
+        would silently resize the new item."""
         self._ed_orbit_spd_changed()
         self._ed_path_spd_changed()
         self._ed_pulse_changed()
@@ -7953,15 +8044,20 @@ class OrbitalGame:
         """Show the selected motion's speeds in the boxes (called on
         every editor redraw). A box with no target is greyed out; a
         box the user is typing in is left alone."""
+        ed = self.editor
         for kind, box in (("orbit", self.ed_orbit_spd),
                           ("path", self.ed_path_spd)):
+            key = (kind, ed.get("motion_sel")) if ed is not None \
+                else None
             tgt = self._ed_motion_target(kind)
             if tgt is None:
                 box.config(state="disabled")
+                self._ed_box_synced[kind] = key
                 continue
             box.config(state="normal")
             if self.root.focus_get() is box:
                 continue   # don't fight the user's typing
+            self._ed_box_synced[kind] = key
             val = tgt[kind]["speed"]
             try:
                 cur = float(box.get())
@@ -8032,6 +8128,11 @@ class OrbitalGame:
         tgt = self._ed_pulse_target()
         if tgt is None:
             return
+        ed = self.editor
+        if self._ed_box_stale(
+                "pulse", (ed.get("sel"), ed.get("motion_sel"))):
+            self._ed_sync_pulse_box()
+            return
         try:
             v = float(self.ed_pulse.get())
         except Exception:
@@ -8050,16 +8151,21 @@ class OrbitalGame:
         every editor redraw, like the speed boxes - so it survives
         UI rebuilds). No pulsed object: greyed out and blank; a
         box the user is typing in is left alone."""
+        ed = self.editor
+        key = (ed.get("sel"), ed.get("motion_sel")) \
+            if ed is not None else None
         tgt = self._ed_pulse_target()
         if tgt is None:
             self.ed_pulse.config(state="normal")
             if self.root.focus_get() is not self.ed_pulse:
                 self.ed_pulse.delete(0, "end")
             self.ed_pulse.config(state="disabled")
+            self._ed_box_synced["pulse"] = key
             return
         self.ed_pulse.config(state="normal")
         if self.root.focus_get() is self.ed_pulse:
             return   # don't fight the user's typing
+        self._ed_box_synced["pulse"] = key
         val = tgt["pulse"]["period"]
         try:
             cur = float(self.ed_pulse.get())
@@ -8148,6 +8254,9 @@ class OrbitalGame:
         tgt = self._ed_size_target()
         if tgt is None:
             return
+        if self._ed_box_stale("size", (tgt[0], tgt[1])):
+            self._ed_sync_size_box()
+            return
         try:
             v = float(self.ed_size.get())
         except Exception:
@@ -8188,10 +8297,12 @@ class OrbitalGame:
             if self.root.focus_get() is not self.ed_size:
                 self.ed_size.delete(0, "end")
             self.ed_size.config(state="disabled")
+            self._ed_box_synced["size"] = None
             return
         self.ed_size.config(state="normal")
         if self.root.focus_get() is self.ed_size:
             return   # don't fight the user's typing
+        self._ed_box_synced["size"] = (tgt[0], tgt[1])
         val = self._ed_size_get(tgt)
         try:
             cur = float(self.ed_size.get())
@@ -8229,6 +8340,9 @@ class OrbitalGame:
         idx = self._ed_mass_target()
         if idx is None:
             return
+        if self._ed_box_stale("mass", ("planet", idx)):
+            self._ed_sync_mass_box()
+            return
         try:
             v = float(self.ed_mass.get())
         except Exception:
@@ -8261,10 +8375,12 @@ class OrbitalGame:
             if self.root.focus_get() is not self.ed_mass:
                 self.ed_mass.delete(0, "end")
             self.ed_mass.config(state="disabled")
+            self._ed_box_synced["mass"] = None
             return
         self.ed_mass.config(state="normal")
         if self.root.focus_get() is self.ed_mass:
             return   # don't fight the user's typing
+        self._ed_box_synced["mass"] = ("planet", idx)
         val = self._ed_mass_get(idx)
         try:
             cur = float(self.ed_mass.get())
@@ -8349,6 +8465,14 @@ class OrbitalGame:
                     "orbit_fuel", "path_fuel",
                     "orbit_wormhole", "path_wormhole", "shape_poly"):
             ed[key] = None
+        # the box keys go too: they record which selection each box
+        # was last synced for, and the selection is None now - so
+        # every recorded key is stale. Leaving them would let a
+        # stale box value recommit on reselect: type a size, undo,
+        # reselect the same planet, Save, and the undone size comes
+        # back. A reset makes the next commit see the box as stale
+        # and re-sync it to the current value instead.
+        self._ed_box_synced = {}
         self.ed_dirty = True
 
     def ed_push_undo(self):
@@ -9936,6 +10060,361 @@ class OrbitalGame:
         ed["drag"] = None
         self.ed_dirty = True
 
+    # ---------------------------------------------------------------
+    # Editor clipboard: Copy / Paste / Duplicate (buttons + Ctrl+C /
+    # Ctrl+V / Ctrl+D). The clipboard is transient state, like the
+    # selection: it is NOT part of the undo snapshots, so undo/redo
+    # never clears it, and a scale change carries it through the
+    # rebuild (see _rebuild_ui_inner). A paste is one undo step.
+    # ---------------------------------------------------------------
+    _ED_CLIP_DX = 24
+    _ED_CLIP_DY = 24
+
+    def _ed_selected(self):
+        """The current selection as (kind, index, item), or None
+        when nothing is selected or the selection is stale."""
+        ed = self.editor
+        if ed is None or ed.get("sel") is None:
+            return None
+        kind, idx = ed["sel"]
+        lists = {"planet": ed["planets"], "start": ed["starts"],
+                 "target": ed["targets"], "core": ed["cores"],
+                 "fuel": ed["fuel"], "wormhole": ed["wormholes"],
+                 "barrier": ed["barriers"]}
+        lst = lists.get(kind)
+        if lst is None or idx >= len(lst):
+            return None
+        return (kind, idx, lst[idx])
+
+    @staticmethod
+    def _ed_offset_mover(mv, dx, dy):
+        """Shift a mover dict by (dx, dy): its stored position, its
+        orbit center, and its path waypoints all move together, so
+        the pasted item rides the same route from its new home."""
+        mv["x"] = round(mv["x"] + dx, 1)
+        mv["y"] = round(mv["y"] + dy, 1)
+        if mv.get("orbit"):
+            orb = mv["orbit"]
+            orb["cx"] = round(orb["cx"] + dx, 1)
+            orb["cy"] = round(orb["cy"] + dy, 1)
+        if mv.get("path"):
+            mv["path"]["pts"] = [[round(q[0] + dx, 1),
+                                  round(q[1] + dy, 1)]
+                                 for q in mv["path"]["pts"]]
+
+    @classmethod
+    def _ed_shift_item(cls, kind, item, dx, dy):
+        """Shift an editor item in place by (dx, dy): every
+        coordinate moves together, so a barrier keeps its shape,
+        a wormhole pair keeps its spacing, and a mover's stored
+        position stays on its orbit / path. Shared by
+        _ed_offset_item (which deep-copies first) and
+        _ed_clamp_item_to_field (which shifts the pasted item
+        into the field)."""
+        if kind == "planet":
+            item["x"] = round(item["x"] + dx)
+            item["y"] = round(item["y"] + dy)
+            if item.get("orbit"):
+                orb = item["orbit"]
+                orb["cx"] = round(orb["cx"] + dx, 1)
+                orb["cy"] = round(orb["cy"] + dy, 1)
+            if item.get("path"):
+                item["path"]["pts"] = [[round(q[0] + dx, 1),
+                                        round(q[1] + dy, 1)]
+                                       for q in item["path"]["pts"]]
+        elif kind in ("start", "target"):
+            cls._ed_offset_mover(item, dx, dy)
+        elif kind in ("core", "fuel"):
+            if isinstance(item, dict):
+                cls._ed_offset_mover(item, dx, dy)
+            else:
+                item[0] = round(item[0] + dx)
+                item[1] = round(item[1] + dy)
+        elif kind == "wormhole":
+            if isinstance(item, dict):
+                for mouth in ("a", "b"):
+                    cls._ed_offset_mover(item[mouth], dx, dy)
+            else:
+                item[0] = round(item[0] + dx)
+                item[1] = round(item[1] + dy)
+                item[2] = round(item[2] + dx)
+                item[3] = round(item[3] + dy)
+        elif kind == "barrier":
+            if isinstance(item, dict):
+                item["poly"] = [[round(q[0] + dx, 1),
+                                 round(q[1] + dy, 1)]
+                                for q in item["poly"]]
+                if item.get("orbit"):
+                    orb = item["orbit"]
+                    orb["cx"] = round(orb["cx"] + dx, 1)
+                    orb["cy"] = round(orb["cy"] + dy, 1)
+                if item.get("path"):
+                    item["path"]["pts"] = [[round(q[0] + dx, 1),
+                                            round(q[1] + dy, 1)]
+                                           for q in item["path"]["pts"]]
+            else:
+                item[:] = [[round(q[0] + dx, 1), round(q[1] + dy, 1)]
+                           for q in item]
+
+    @classmethod
+    def _ed_offset_item(cls, kind, item, dx, dy):
+        """A deep copy of an editor item shifted by (dx, dy) for
+        pasting. Planets keep shape / mass / pulse and get a fresh
+        label from the caller; movers and pickups shift their
+        orbit/path with them; wormhole pairs shift both mouths;
+        barriers shift the whole polygon and its motion. A pasted
+        core is unnumbered - keeping the number would duplicate
+        it, and the flight resolver would renumber the later one
+        anyway. The shift itself is _ed_shift_item, shared with
+        the field clamp."""
+        it = copy.deepcopy(item)
+        if kind in ("core", "fuel") and isinstance(it, dict):
+            it.pop("numbered", None)
+        cls._ed_shift_item(kind, it, dx, dy)
+        return it
+
+    @classmethod
+    def _ed_clamp_item_to_field(cls, kind, item):
+        """Shift a pasted item into the 960x600 field with ONE
+        translation, so a multi-point item keeps its shape: the
+        shift that brings the whole bounding box in-field is
+        applied to every coordinate (positions, orbit centres,
+        path and polygon points). A per-point clamp would collapse
+        a barrier or a path at the edge into a line or a point,
+        stretch a wormhole pair, and knock a mover's stored
+        position off its orbit. Single-point items are unchanged
+        by this - a shift is the same as a clamp for one point.
+        Returns False when the item is wider or taller than the
+        field and no shift can fit it (the caller refuses the
+        paste instead of pasting a collapsed shape). Orbit
+        extents are not part of the box - a planet orbit may swing
+        off the field, and a wormhole orbit that still leaves the
+        field after the shift is refused by _ed_paste_refusal."""
+        pts = []
+
+        def add(x, y):
+            pts.append((x, y))
+
+        def add_orbit(orb):
+            if orb:
+                add(orb["cx"], orb["cy"])
+
+        def add_path(pth):
+            if pth:
+                for q in pth["pts"]:
+                    add(q[0], q[1])
+
+        def add_mover(mv):
+            if isinstance(mv, dict):
+                add(mv["x"], mv["y"])
+                add_orbit(mv.get("orbit"))
+                add_path(mv.get("path"))
+
+        if kind == "planet":
+            add(item["x"], item["y"])
+            add_orbit(item.get("orbit"))
+            add_path(item.get("path"))
+        elif kind in ("start", "target"):
+            add_mover(item)
+        elif kind in ("core", "fuel"):
+            if isinstance(item, dict):
+                add_mover(item)
+            else:
+                add(item[0], item[1])
+        elif kind == "wormhole":
+            if isinstance(item, dict):
+                for mouth in ("a", "b"):
+                    add_mover(item[mouth])
+            else:
+                add(item[0], item[1])
+                add(item[2], item[3])
+        elif kind == "barrier":
+            if isinstance(item, dict):
+                for q in item["poly"]:
+                    add(q[0], q[1])
+                add_orbit(item.get("orbit"))
+                add_path(item.get("path"))
+            else:
+                for q in item:
+                    add(q[0], q[1])
+        if not pts:
+            return True
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        if max(xs) - min(xs) > WIDTH or max(ys) - min(ys) > HEIGHT:
+            return False
+        dx = 0
+        if min(xs) < 0:
+            dx = -min(xs)
+        elif max(xs) > WIDTH:
+            dx = WIDTH - max(xs)
+        dy = 0
+        if min(ys) < 0:
+            dy = -min(ys)
+        elif max(ys) > HEIGHT:
+            dy = HEIGHT - max(ys)
+        if dx or dy:
+            cls._ed_shift_item(kind, item, dx, dy)
+        return True
+
+    def _ed_paste_refusal(self, kind, it, ed):
+        """The paste refusal for an item at its final (clamped)
+        spot, or None when the paste is legal: the same placement
+        rules the editor tools enforce, so a paste can never create
+        an item the tools would refuse to place. Cores and fuel use
+        the wormhole gap rule with the tool's own message; pads and
+        docks use the planet / barrier rules (the tools refuse
+        those spots silently, so paste says why); a barrier over a
+        pad or dock is refused the same way the barrier finishes
+        refuse it; a wormhole whose orbit would leave the field is
+        refused outright, since a code with it is rejected. Planets
+        and barriers have no placement rule to break - the tools
+        place them anywhere in the field, and a core inside a
+        planet is placeable by the Core tool too, so paste allows
+        it as well."""
+        if kind in ("core", "fuel"):
+            x, y = _pickup_pos(it, 0.0)
+            r = core_r(it) if kind == "core" else fuel_r(it)
+            need = _wormhole_pickup_need(x, y, ed["wormholes"], r)
+            if need is not None:
+                # the tool's own wording: "cores need", "fuel needs"
+                who = "cores need" if kind == "core" else "fuel needs"
+                return ("Too close to a wormhole mouth - "
+                        f"{who} {need:.0f} px of room.")
+        elif kind in ("start", "target"):
+            what = "start pad" if kind == "start" else "dock"
+            x, y = it["x"], it["y"]
+            if point_in_barriers(x, y, barriers_at(ed["barriers"], 0.0)):
+                return f"A {what} can't sit inside a barrier."
+            if _ed_on_planet(ed, x, y):
+                return f"A {what} can't sit inside a planet."
+        elif kind == "wormhole":
+            mouths = (it["a"], it["b"]) if isinstance(it, dict) else ()
+            for mv in mouths:
+                orb = mv.get("orbit") if isinstance(mv, dict) else None
+                if orb is not None and (
+                        orb["cx"] - orb["radius"] < 0
+                        or orb["cx"] + orb["radius"] > WIDTH
+                        or orb["cy"] - orb["radius"] < 0
+                        or orb["cy"] + orb["radius"] > HEIGHT):
+                    return "A wormhole orbit can't leave the field."
+        elif kind == "barrier":
+            # the barrier finishes refuse a barrier covering any
+            # pad or dock ("a barrier on a pad or dock breaks the
+            # level") - paste checks the same t=0 polygon against
+            # the pads' and docks' t=0 positions
+            poly = it["poly"] if isinstance(it, dict) else it
+            for mv in ed["starts"]:
+                mx, my = mover_xy(mv)
+                if point_in_polygon(mx, my, poly):
+                    return "A barrier can't cover a start pad."
+            for mv in ed["targets"]:
+                mx, my = mover_xy(mv)
+                if point_in_polygon(mx, my, poly):
+                    return "A barrier can't cover a dock."
+        return None
+
+    def _ed_copy(self):
+        """Copy the selected item into the editor clipboard (a deep
+        copy, so later edits to the original never change it). Copy
+        is not an undo step, and it never clears the selection."""
+        if self.mode != "editor" or self.editor is None:
+            return
+        sel = self._ed_selected()
+        if sel is None:
+            return
+        kind, _idx, item = sel
+        self._ed_clipboard = (kind, copy.deepcopy(item))
+        self.message = f"Copied {kind}."
+        # the Paste button enables on a copy, so redraw the editor
+        # buttons right away instead of waiting for the next edit
+        self.ed_dirty = True
+
+    def _ed_paste(self):
+        """Paste the clipboard as a new item, offset so it does not
+        land exactly on the original, and select it. One undo step;
+        at the cap for its kind it refuses and pastes nothing. The
+        offset item is first shifted into the field with one
+        translation (so a barrier or a path keeps its shape) and
+        then run through the same placement rules the editor tools
+        enforce, so a paste can never create an item the tools
+        would refuse (a core in the wormhole gap, a pad on a
+        planet, a barrier over a pad, an orbit off the field): a
+        refused paste pastes nothing and takes no undo step. An
+        item wider or taller than the field is refused outright
+        instead of pasted collapsed. Returns True when an item
+        was pasted."""
+        if self.mode != "editor" or self.editor is None:
+            return False
+        clip = self._ed_clipboard
+        if clip is None:
+            return False
+        kind, item = clip
+        ed = self.editor
+        lists = {"planet": ed["planets"], "start": ed["starts"],
+                 "target": ed["targets"], "core": ed["cores"],
+                 "fuel": ed["fuel"], "wormhole": ed["wormholes"],
+                 "barrier": ed["barriers"]}
+        caps = {"planet": (24, "planets"), "core": (24, "cores"),
+                "fuel": (FUEL_MAX, "fuel canisters"),
+                "wormhole": (8, "wormholes"),
+                "barrier": (BARRIER_MAX, "barriers"),
+                "start": (STARTS_MAX, "start pads"),
+                "target": (DOCKS_MAX, "docks")}
+        lst = lists.get(kind)
+        if lst is None:
+            return False
+        cap, what = caps[kind]
+        if len(lst) >= cap:
+            self.message = f"At most {cap} {what}."
+            return False
+        it = self._ed_offset_item(kind, item, self._ED_CLIP_DX,
+                                  self._ED_CLIP_DY)
+        if not self._ed_clamp_item_to_field(kind, it):
+            # wider or taller than the field: no shift can fit it,
+            # so refuse rather than pasting a collapsed shape
+            self.message = "Too big to fit in the field."
+            return False
+        refusal = self._ed_paste_refusal(kind, it, ed)
+        if refusal is not None:
+            self.message = refusal
+            return False
+        if kind == "planet":
+            # a pasted planet gets a fresh label, never a duplicate:
+            # take the lowest free P-number, so a deleted P2 frees
+            # its name for the next paste instead of stacking P25s
+            used = {str(p.get("label", "")) for p in ed["planets"]}
+            n = 1
+            while f"P{n}" in used:
+                n += 1
+            it["label"] = f"P{n}"
+        self.ed_push_undo()
+        lst.append(it)
+        ed["sel"] = (kind, len(lst) - 1)
+        if kind == "planet":
+            ed["motion_sel"] = ("planet", len(lst) - 1)
+        elif kind in ("start", "target"):
+            ed["motion_sel"] = ("mover", (kind, len(lst) - 1))
+        else:
+            ed["motion_sel"] = None
+        self.ed_dirty = True
+        self.message = f"Pasted {kind}."
+        return True
+
+    def _ed_duplicate(self):
+        """Copy the selection and paste it in one step: the same
+        offset, cap, label and numbering rules as Paste, one undo
+        step. Nothing selected: nothing happens."""
+        if self.mode != "editor" or self.editor is None:
+            return
+        sel = self._ed_selected()
+        if sel is None:
+            return
+        kind = sel[0]
+        self._ed_copy()
+        if self._ed_paste():
+            self.message = f"Duplicated {kind}."
+
     def _ed_sync_barrier_orbit_pos(self, b):
         """A moving barrier's stored polygon is its t=0 position, so
         after a wheel radius change the polygon is translated to sit
@@ -10058,12 +10537,22 @@ class OrbitalGame:
             w["r"] = new
 
     def ed_wheel(self, gx, gy, direction, shift=False):
-        """One editor wheel turn: same snapshot rule as a press."""
+        """One editor wheel turn: same snapshot rule as a press.
+        The boxes are synced to the (possibly new) selection right
+        away, like a click does: the wheel can reselect a planet
+        without a press, and a Save before the next redraw would
+        otherwise commit the boxes' stale values for it. The sync
+        respects a box the user is typing in."""
         if self.editor is None:
             return
         before = self._ed_snapshot()
         self._ed_wheel_inner(gx, gy, direction, shift)
         self._ed_push_if_changed(before)
+        self._ed_sync_speed_boxes()
+        self._ed_sync_pulse_box()
+        self._ed_sync_size_box()
+        self._ed_sync_mass_box()
+        self._ed_sync_rotate_deg_box()
 
     def _ed_wheel_resize(self, gx, gy, direction, shift=False):
         """Sel-tool wheel over a pad, dock, core, fuel canister or
@@ -10378,6 +10867,17 @@ class OrbitalGame:
             state="normal" if self._ed_undo else "disabled")
         self.ed_redo_btn.config(
             state="normal" if self._ed_redo else "disabled")
+        # Copy / Duplicate need a selection, Paste needs a copy:
+        # without this they would stay enabled with nothing to act
+        # on (the buttons are created enabled by default).
+        has_sel = self._ed_selected() is not None
+        self.ed_copy_btn.config(
+            state="normal" if has_sel else "disabled")
+        self.ed_duplicate_btn.config(
+            state="normal" if has_sel else "disabled")
+        self.ed_paste_btn.config(
+            state="normal" if self._ed_clipboard is not None
+            else "disabled")
         # the Save button shows the price when it creates a new
         # level; editing a saved custom in place is free
         is_new = ed.get("custom_idx") is None
