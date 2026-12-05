@@ -39,7 +39,7 @@ orbytes and probe colors, your achievements, and your settings.)
 ## How to play
 
 - **Drag** to aim the probe, or use the **Angle / Power sliders** (arrow
-  keys fine-tune). The dotted line is a live simulation of the real
+  keys fine-tune) — or type an exact value in the **Angle** and **Power** boxes, in hundredths (45.25°, 172.50). The dotted line is a live simulation of the real
   gravity. A fresh mission shows **no aim** — nothing is drawn until
   you aim it yourself.
 - **Space** is the only trigger. Releasing the mouse only aims — it
@@ -51,6 +51,12 @@ orbytes and probe colors, your achievements, and your settings.)
 - **U** undoes the last burn (or the launch itself) while you're
   still flying. **R** resets the mission, **H** pauses and resumes, **P** / **N** switch
   missions, and the **< Level N >** pager under the buttons does too.
+- **Tab** switches to the next probe while you play (Shift+Tab goes
+  back) and never drops focus into a text box — Tab is ignored while
+  a drag is held. Clicking anywhere that isn't a text box commits the
+  value and takes the keyboard out of the box (right- and
+  middle-click do the same). Double-clicking re-aims in play; in the
+  editor, double-click still renames a planet.
 - Dock in as few burns as possible: at or under par = 3 stars, one
   over = 2, otherwise 1. Cyan **data cores** are optional pickups.
   Skimming a planet without hitting it scores a **flyby**.
@@ -88,7 +94,7 @@ orbytes and probe colors, your achievements, and your settings.)
   costs **200 orbytes** — editing a saved level in place is free.
   Spend them in **Rewards** on new probe colors (red,
   orange, yellow, green, blue, purple, light, and dark, 100 orbytes
-  each), trail colors (50 orbytes each), and particle colors (25 orbytes each). **Achievements** track the big ones: beating a mission under
+  each), trail colors (50 orbytes each), and particle colors (25 orbytes each) and probe shapes — Triangle, Square, Diamond, Pentagon, Hexagon, Star, and Arrow, 200 orbytes each (the circle is free). A shaped probe turns to face where it's flying — on the pad it points along your aim. **Achievements** track the big ones: beating a mission under
   par, three flybys in one run, sweeping a chapter 3-star, and
   completing the whole campaign. The fastest docked time on each
   mission is saved as its **best time** and shown in the header and
@@ -122,7 +128,7 @@ orbytes and probe colors, your achievements, and your settings.)
   have a **Mass** multiplier (0.1× to 10×, 1.0× is normal) — type it in
   the **Mass** box next to Size; a heavier planet pulls harder (and a
   repulsor pushes harder) without looking any bigger. Mass is saved with
-  the level and travels through share codes. The editor
+  the level and travels through share codes. A value typed too big in any editor box clamps to its limit and writes the clamped value back, on Enter, when you click away, on Save, and on Playtest; while you're typing, the box turns white with dark text until the value is committed. The editor
   opens from your own levels: **My levels** has a **New level** button, or
   open a saved level and press **Editor** — it stays greyed out on the
   default missions. Open one of your saved levels and
@@ -159,7 +165,7 @@ orbytes and probe colors, your achievements, and your settings.)
   planet to select it, then press **Rename** (or double-click the
   planet) to rename it — the name is what the play field shows under
   the planet, and it travels with the level when you save, playtest,
-  or share it. Ctrl+Z undoes the last editor change, Ctrl+Y redoes it.
+  or share it. Rename dialogs always open with their buttons in place. Ctrl+Z undoes the last editor change, Ctrl+Y redoes it.
   The Orbit and Path tools also work on barriers, cores, and fuel
   canisters, so walls and pickups can move too. The **Orbit spd** and
   **Path spd** boxes set the speed of whatever is selected, and the
@@ -180,7 +186,9 @@ orbytes and probe colors, your achievements, and your settings.)
   save into a `backups` folder next to the game. Pop-up windows
   (Levels, Stats, My levels, Rewards, Share, Paste) are modal — they
   stay on top until you close them, and are kept fully on screen
-  (the tall ones scroll).
+  (the tall ones scroll). Opening one mid-flight pauses the flight,
+  and dialogs keep their grab when stacked or re-opened, so a click
+  can't leak through to the game behind one.
 - **Share level** turns the open mission (or the one you're building
   in the editor) into a short text code on your clipboard. Send it to
   anyone who has Orbital; they press **Paste level**, paste the code,

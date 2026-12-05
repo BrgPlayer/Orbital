@@ -92,6 +92,7 @@ STAT_KEYS = ("flights", "wins", "crashes", "lost", "timeouts", "cores",
 COLOR_COST = 100                 # orbytes per probe color
 TRAIL_COST = 50                  # orbytes per trail color
 PARTICLE_COST = 25               # orbytes per particle color
+SHAPE_COST = 200                 # orbytes per probe shape
 CREATE_LEVEL_COST = 200          # orbytes to create (save) a new custom level
 IMPORT_LEVEL_COST = 200          # orbytes to import a shared level code/file
 DELETE_LEVEL_REFUND = 100        # orbytes refunded when a custom level is deleted
@@ -173,6 +174,75 @@ PROBE_COLORS = [("Red", "#ff5252"), ("Orange", "#ff9a3c"),
                 ("Blue", "#4da3ff"), ("Purple", "#b388ff"),
                 ("Light", "#f5f5f5"), ("Dark", "#333340")]
 PROBE_COLOR_HEX = {name: hexv for name, hexv in PROBE_COLORS}
+
+# Probe shapes for the shop: the default Circle is free and not
+# listed; the other seven cost SHAPE_COST orbytes each. A shape is
+# a player setting, not level data - it never goes into share codes.
+PROBE_SHAPES = ["Circle", "Triangle", "Square", "Diamond",
+                "Pentagon", "Hexagon", "Star", "Arrow"]
+
+# The shaped probe holds its last facing below this speed, so it
+# never jitters or flips at an apogee, while paused, or after a win.
+FACING_MIN_SPEED = 5.0
+# A correction burn is a deliberate change of direction: after
+# one, the probe faces its new velocity down to this crawl
+# speed, so a burn that leaves it creeping below
+# FACING_MIN_SPEED still points along its trajectory instead of
+# keeping the old facing while it creeps off in its new
+# direction. Below this the probe is effectively stopped and
+# any facing is arbitrary, so the old one stands; the per-tick
+# FACING_MIN_SPEED hold still governs every other slowdown
+# (gravity drift, near-stop wobble), so the shape never jitters.
+FACING_BURN_MIN_SPEED = 1.0
+
+
+def probe_shape_points(shape, cx, cy, r=6.0, angle_deg=None):
+    """Polygon points for a probe shape, centred on (cx, cy):
+    flat [x0, y0, x1, y1, ...] in field coords, rounded to 1
+    decimal. Returns None for "Circle" - the default probe stays
+    a true oval, not a many-sided polygon. Unknown names read as
+    the default too. angle_deg is the direction the shape faces,
+    in screen coords (0 = right, positive = clockwise on
+    screen): Arrow's tip already points right, every other
+    shape's tip points up, so they rotate by angle_deg + 90.
+    None means the canonical orientation (tip-up shapes point
+    up, Arrow points right) - the Rewards preview's static
+    display, which never rotates."""
+    if shape == "Triangle":
+        pts = [(0, -r), (0.9 * r, 0.75 * r), (-0.9 * r, 0.75 * r)]
+    elif shape == "Square":
+        pts = [(-r, -r), (r, -r), (r, r), (-r, r)]
+    elif shape == "Diamond":
+        pts = [(0, -r), (r, 0), (0, r), (-r, 0)]
+    elif shape == "Pentagon":
+        pts = [(r * math.cos(-math.pi / 2 + i * 2 * math.pi / 5),
+                r * math.sin(-math.pi / 2 + i * 2 * math.pi / 5))
+               for i in range(5)]
+    elif shape == "Hexagon":
+        pts = [(r * math.cos(-math.pi / 2 + i * math.pi / 3),
+                r * math.sin(-math.pi / 2 + i * math.pi / 3))
+               for i in range(6)]
+    elif shape == "Star":
+        pts = []
+        for i in range(10):
+            rr = r if i % 2 == 0 else 0.45 * r
+            a = -math.pi / 2 + i * math.pi / 5
+            pts.append((rr * math.cos(a), rr * math.sin(a)))
+    elif shape == "Arrow":
+        # an arrowhead pointing right, down the usual line of flight
+        pts = [(r, 0), (-0.5 * r, -0.8 * r), (-0.15 * r, 0),
+               (-0.5 * r, 0.8 * r)]
+    else:
+        return None
+    if angle_deg is not None:
+        # face angle_deg: Arrow rotates by it directly, tip-up
+        # shapes by angle_deg + 90 (their tip starts at -90)
+        rot = math.radians(angle_deg if shape == "Arrow"
+                           else angle_deg + 90.0)
+        cos_r, sin_r = math.cos(rot), math.sin(rot)
+        pts = [(dx * cos_r - dy * sin_r, dx * sin_r + dy * cos_r)
+               for dx, dy in pts]
+    return [round(v, 1) for pt in pts for v in (cx + pt[0], cy + pt[1])]
 
 # Achievements: (key, title, description). Chapter sweeps cover
 # missions 1-10, 11-20, 21-30, 31-40, 41-50.
@@ -1172,14 +1242,20 @@ def _valid_r(value, lo, hi, what):
     return r
 
 
-def _parse_scale_text(text):
-    """A typed scale value: a plain number with at most two
-    decimal places (hundredths, like 2.12), or None when the
-    text is not one - bad text, inf/nan, or more than two
-    decimals are rejected, not rounded."""
+def _parse_hundredths(text, allow_negative=False):
+    """A typed decimal with at most two places (hundredths), or None
+    when the text is not one - bad text, inf/nan, or more than two
+    decimals are rejected, not rounded. allow_negative permits a
+    leading minus (the angle box, -180..180)."""
     s = str(text).strip()
     if not s:
         return None
+    neg = False
+    if allow_negative and s.startswith("-"):
+        neg = True
+        s = s[1:]
+        if not s:
+            return None
     parts = s.split(".")
     if len(parts) > 2:
         return None
@@ -1194,7 +1270,18 @@ def _parse_scale_text(text):
         return None
     if not math.isfinite(v):
         return None
-    return v
+    if v == 0.0:
+        return 0.0     # "-0" is zero, not negative zero: the box
+                       # must show 0.00, never -0.00
+    return -v if neg else v
+
+
+def _parse_scale_text(text):
+    """A typed scale value: a plain number with at most two
+    decimal places (hundredths, like 2.12), or None when the
+    text is not one - bad text, inf/nan, or more than two
+    decimals are rejected, not rounded."""
+    return _parse_hundredths(text)
 
 
 def _valid_scale(value, default=1.0):
@@ -2549,6 +2636,17 @@ class OrbitalGame:
                                      # commit never writes a value
                                      # that belongs to another
                                      # selection (see _ed_box_stale)
+        self._box_committed = {}     # box name -> text of the value
+                                     # last written into it: the typing
+                                     # indicator's baseline (see
+                                     # _box_key_typed)
+        self._box_vars = {}          # box name -> StringVar tracing
+                                     # the box's text (see
+                                     # _box_bind_typing)
+        self._box_writing = set()    # box names being written
+                                     # programmatically by
+                                     # _box_set_text: the trace stays
+                                     # quiet while they are written
         self.session_levels = []     # generated missions (not persisted)
         self._open_dialogs = {}      # key -> open Toplevel, so each
         # dialog button opens at most one window (see _dialog_window)
@@ -2593,30 +2691,54 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(8, 2))
         self.angle_var = tk.DoubleVar(value=0)
         self.angle_scale = tk.Scale(
-            row, from_=-180, to=180, orient="horizontal",
+            row, from_=-180, to=180, resolution=0.01,
+            orient="horizontal",
             length=int(210 * self.S),
             variable=self.angle_var, command=self._slider_moved,
             bg="#0b1020", fg=COLORS["text"], highlightthickness=0,
             troughcolor="#16213c", takefocus=0, showvalue=False)
         self.angle_scale.pack(side="left")
-        self.angle_out = tk.Label(row, width=5, bg="#0b1020",
-                                  fg=COLORS["text"],
-                                  font=("Consolas", self.FS(10)))
-        self.angle_out.pack(side="left")
+        # The angle readout is a box you can type into, to the
+        # hundredth of a degree (-180.00..180.00, out of range
+        # clamps, bad text resets to the current aim) - the same
+        # pattern as the Window/Text scale boxes. The slider
+        # follows the box and the box follows the slider.
+        self.angle_entry = tk.Entry(row, width=7, bg="#16213c",
+                                    fg=COLORS["text"],
+                                    insertbackground="#dbe7ff",
+                                    relief="flat",
+                                    font=("Consolas", self.FS(10)))
+        self.angle_entry.pack(side="left", padx=(2, 0))
+        self._box_set_text(self.angle_entry, "angle", "0.00")
+        self._box_bind_typing(self.angle_entry, "angle")
+        self.angle_entry.bind("<FocusOut>",
+                              lambda _e: self._angle_box_changed())
+        self.angle_entry.bind("<Return>",
+                              lambda _e: self._angle_box_changed())
         tk.Label(row, text="Power", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(10, 2))
         self.power_var = tk.DoubleVar(value=150)
         self.power_scale = tk.Scale(
-            row, from_=POWER_MIN, to=POWER_MAX, orient="horizontal",
+            row, from_=POWER_MIN, to=POWER_MAX, resolution=0.01,
+            orient="horizontal",
             length=int(210 * self.S),
             variable=self.power_var, command=self._slider_moved,
             bg="#0b1020", fg=COLORS["text"], highlightthickness=0,
             troughcolor="#16213c", takefocus=0, showvalue=False)
         self.power_scale.pack(side="left")
-        self.power_out = tk.Label(row, width=4, bg="#0b1020",
-                                  fg=COLORS["text"],
-                                  font=("Consolas", self.FS(10)))
-        self.power_out.pack(side="left")
+        # Same typeable box for power (40.00..240.00).
+        self.power_entry = tk.Entry(row, width=6, bg="#16213c",
+                                    fg=COLORS["text"],
+                                    insertbackground="#dbe7ff",
+                                    relief="flat",
+                                    font=("Consolas", self.FS(10)))
+        self.power_entry.pack(side="left", padx=(2, 0))
+        self._box_set_text(self.power_entry, "power", "150.00")
+        self._box_bind_typing(self.power_entry, "power")
+        self.power_entry.bind("<FocusOut>",
+                              lambda _e: self._power_box_changed())
+        self.power_entry.bind("<Return>",
+                              lambda _e: self._power_box_changed())
         # At big text the Angle/Power sliders plus Preview, Sound
         # and Pause no longer fit in one row (1051px at text 2.00
         # against a 960px field), so the toggles get their own row
@@ -2719,6 +2841,12 @@ class OrbitalGame:
                               lambda _e: self._scale_box_changed())
         self.scale_entry.bind("<Return>",
                               lambda _e: self._scale_box_changed())
+        # Typing indicator, same as the aim boxes: a typed value
+        # tints white until it is committed. The baseline is
+        # seeded here so a freshly built box never tints on its
+        # first key (see _box_key_typed).
+        self._box_bind_typing(self.scale_entry, "scale")
+        self._box_committed["scale"] = "%.2f" % self.S
         tk.Label(srow, text="×", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left")
         tk.Label(srow, text="Text:", bg="#0b1020", fg=COLORS["dim"],
@@ -2744,6 +2872,8 @@ class OrbitalGame:
                              lambda _e: self._text_scale_box_changed())
         self.text_entry.bind("<Return>",
                              lambda _e: self._text_scale_box_changed())
+        self._box_bind_typing(self.text_entry, "text_scale")
+        self._box_committed["text_scale"] = "%.2f" % self.T
         tk.Label(srow, text="×", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left")
         self._sync_scale_controls()
@@ -2873,14 +3003,24 @@ class OrbitalGame:
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(2, 2))
         self.ed_par = tk.Spinbox(ed_parent, from_=1, to=20, width=2,
                                  bg="#16213c", fg=COLORS["text"],
-                                 relief="flat", font=("Consolas", self.FS(10)))
+                                 relief="flat", font=("Consolas", self.FS(10)),
+                                 command=self._ed_par_changed)
         self.ed_par.pack(side="left")
+        self.ed_par.bind(
+            "<FocusOut>", lambda _e: self._ed_par_changed())
+        self.ed_par.bind(
+            "<Return>", lambda _e: self._ed_par_changed())
         tk.Label(ed_parent, text="Burns", bg="#0b1020", fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left", padx=(2, 2))
         self.ed_burns = tk.Spinbox(ed_parent, from_=2, to=20, width=2,
                                    bg="#16213c", fg=COLORS["text"],
-                                   relief="flat", font=("Consolas", self.FS(10)))
+                                   relief="flat", font=("Consolas", self.FS(10)),
+                                   command=self._ed_burns_changed)
         self.ed_burns.pack(side="left")
+        self.ed_burns.bind(
+            "<FocusOut>", lambda _e: self._ed_burns_changed())
+        self.ed_burns.bind(
+            "<Return>", lambda _e: self._ed_burns_changed())
         for text, cmd in (("Play", self.editor_playtest),
                           ("Save", self.editor_save),
                           ("Clear", self.editor_clear),
@@ -3019,8 +3159,13 @@ class OrbitalGame:
         self.ed_time = tk.Spinbox(
             self.ed_sub_row, from_=10, to=120, width=3,
             bg="#16213c", fg=COLORS["text"], relief="flat",
-            font=("Consolas", self.FS(10)))
+            font=("Consolas", self.FS(10)),
+            command=self._ed_time_changed)
         self.ed_time.pack(side="left")
+        self.ed_time.bind(
+            "<FocusOut>", lambda _e: self._ed_time_changed())
+        self.ed_time.bind(
+            "<Return>", lambda _e: self._ed_time_changed())
         # The editor help lives behind this button now: the old
         # permanent hint label ate a tall strip of the editor window.
         self.ed_help_btn = tk.Button(
@@ -3042,8 +3187,13 @@ class OrbitalGame:
         self.ed_probes = tk.Spinbox(
             self.ed_probe_row, from_=1, to=STARTS_MAX, width=3,
             bg="#16213c", fg=COLORS["text"], relief="flat",
-            font=("Consolas", self.FS(10)))
+            font=("Consolas", self.FS(10)),
+            command=self._ed_probes_changed)
         self.ed_probes.pack(side="left")
+        self.ed_probes.bind(
+            "<FocusOut>", lambda _e: self._ed_probes_changed())
+        self.ed_probes.bind(
+            "<Return>", lambda _e: self._ed_probes_changed())
         tk.Label(self.ed_probe_row, text="Probe par:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
@@ -3051,8 +3201,13 @@ class OrbitalGame:
         self.ed_probe_par = tk.Spinbox(
             self.ed_probe_row, from_=1, to=DOCKS_MAX, width=3,
             bg="#16213c", fg=COLORS["text"], relief="flat",
-            font=("Consolas", self.FS(10)))
+            font=("Consolas", self.FS(10)),
+            command=self._ed_probe_par_changed)
         self.ed_probe_par.pack(side="left")
+        self.ed_probe_par.bind(
+            "<FocusOut>", lambda _e: self._ed_probe_par_changed())
+        self.ed_probe_par.bind(
+            "<Return>", lambda _e: self._ed_probe_par_changed())
         tk.Label(self.ed_probe_row, text="Mode:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
@@ -3145,6 +3300,20 @@ class OrbitalGame:
             else:
                 self.ed_duplicate_btn = btn
 
+        # Typing indicator: every numeric editor box tints white
+        # while its text differs from the committed value (see
+        # _box_key_typed). Bound once here so a new box can't
+        # miss it; the Angle/Power boxes bind at creation.
+        for _box, _name in (
+                (self.ed_par, "par"), (self.ed_burns, "burns"),
+                (self.ed_orbit_spd, "orbit"),
+                (self.ed_path_spd, "path"), (self.ed_pulse, "pulse"),
+                (self.ed_size, "size"), (self.ed_mass, "mass"),
+                (self.ed_rotate_deg, "deg"), (self.ed_time, "time"),
+                (self.ed_probes, "probes"),
+                (self.ed_probe_par, "probe_par")):
+            self._box_bind_typing(_box, _name)
+
         # result overlay (hidden until a run ends)
         self.overlay = tk.Frame(root, bg="#101a30", bd=2, relief="ridge")
         self.ov_kicker = tk.Label(self.overlay, bg="#101a30",
@@ -3178,6 +3347,7 @@ class OrbitalGame:
 
         self.canvas.bind("<ButtonPress-1>", self.on_press)
         self.canvas.bind("<Double-Button-1>", self.on_double_click)
+        self.canvas.bind("<Triple-Button-1>", self.on_double_click)
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
         root.bind("<ButtonRelease-1>", self.on_release_anywhere)
@@ -3209,7 +3379,13 @@ class OrbitalGame:
         self._key("<KeyPress-P>", lambda: self.goto(self.level_i - 1))
         self._key("<KeyPress-h>", self.toggle_pause)
         self._key("<KeyPress-H>", self.toggle_pause)
-        self._key("<Tab>", self.cycle_probe)
+        self._key("<Tab>", self.cycle_probe, break_in_play=True)
+        self._key("<Shift-Tab>", lambda: None, break_in_play=True)
+        # real Shift-Tab arrives as keysym ISO_Left_Tab, not
+        # Tab-with-Shift: without this the key falls through to
+        # Tk's default traversal and focus walks into a text box
+        # mid-flight, after which Tab stops cycling entirely
+        self._key("<ISO_Left_Tab>", lambda: None, break_in_play=True)
         self._key("<Left>", lambda: self.nudge_aim(-2, 0))
         self._key("<Right>", lambda: self.nudge_aim(2, 0))
         self._key("<Up>", lambda: self.nudge_aim(0, 4))
@@ -3218,6 +3394,12 @@ class OrbitalGame:
         root.bind("<KeyRelease-Shift_L>", self._on_shift_release)
         root.bind("<KeyRelease-Shift_R>", self._on_shift_release)
         root.bind("<FocusOut>", self._on_focus_out)
+        root.bind("<Button-1>", self._click_defocus)
+        # Right- and middle-click are clicks on something else
+        # too: they drop focus the same way (nothing in the game
+        # uses Button-2/3, so there is no behaviour to preserve).
+        root.bind("<Button-2>", self._click_defocus)
+        root.bind("<Button-3>", self._click_defocus)
         root.focus_set()
 
         self.level_i = 0
@@ -3520,12 +3702,12 @@ class OrbitalGame:
             self.text_slider.set(self.T)
         if hasattr(self, "scale_entry") \
                 and self.root.focus_get() is not self.scale_entry:
-            self.scale_entry.delete(0, "end")
-            self.scale_entry.insert(0, "%.2f" % self.S)
+            self._box_set_text(self.scale_entry, "scale",
+                               "%.2f" % self.S)
         if hasattr(self, "text_entry") \
                 and self.root.focus_get() is not self.text_entry:
-            self.text_entry.delete(0, "end")
-            self.text_entry.insert(0, "%.2f" % self.T)
+            self._box_set_text(self.text_entry, "text_scale",
+                               "%.2f" % self.T)
 
     def _scale_slider_moved(self, value):
         """Dragging the window-scale slider: show the value in
@@ -3539,8 +3721,7 @@ class OrbitalGame:
             v = round(float(value), 2)
         except (TypeError, ValueError):
             return
-        self.scale_entry.delete(0, "end")
-        self.scale_entry.insert(0, "%.2f" % v)
+        self._box_set_text(self.scale_entry, "scale", "%.2f" % v)
 
     def _scale_slider_released(self, _event=None):
         """The window-scale slider was let go: apply the value
@@ -3559,8 +3740,7 @@ class OrbitalGame:
             v = round(float(value), 2)
         except (TypeError, ValueError):
             return
-        self.text_entry.delete(0, "end")
-        self.text_entry.insert(0, "%.2f" % v)
+        self._box_set_text(self.text_entry, "text_scale", "%.2f" % v)
 
     def _text_slider_released(self, _event=None):
         """The text-scale slider was let go: apply the value
@@ -3574,13 +3754,13 @@ class OrbitalGame:
         to the current scale, like the Size box."""
         v = _parse_scale_text(self.scale_entry.get())
         if v is None:
-            self.scale_entry.delete(0, "end")
-            self.scale_entry.insert(0, "%.2f" % self.S)
+            self._box_set_text(self.scale_entry, "scale",
+                               "%.2f" % self.S)
             return
         new = _valid_scale(v, self.S)
         if new == self.S:
-            self.scale_entry.delete(0, "end")
-            self.scale_entry.insert(0, "%.2f" % self.S)
+            self._box_set_text(self.scale_entry, "scale",
+                               "%.2f" % self.S)
             return
         self.apply_scale(new)
 
@@ -3590,13 +3770,13 @@ class OrbitalGame:
         largest size that still fits on screen)."""
         v = _parse_scale_text(self.text_entry.get())
         if v is None:
-            self.text_entry.delete(0, "end")
-            self.text_entry.insert(0, "%.2f" % self.T)
+            self._box_set_text(self.text_entry, "text_scale",
+                               "%.2f" % self.T)
             return
         new = _valid_scale(v, self.T)
         if new == self.T:
-            self.text_entry.delete(0, "end")
-            self.text_entry.insert(0, "%.2f" % self.T)
+            self._box_set_text(self.text_entry, "text_scale",
+                               "%.2f" % self.T)
             return
         self.apply_text_scale(new)
 
@@ -3623,6 +3803,52 @@ class OrbitalGame:
         if depth == 0 and hid:
             self.root.deiconify()
             self.root.update_idletasks()
+            # The withdraw/deiconify round-trip drops the focus,
+            # and a rebuild's mass widget destroy leaves it a Tk
+            # event-ordering race anyway (nowhere, or the window,
+            # run to run) - with focus nowhere, hotkeys stop
+            # working until the player clicks again. In pure play
+            # the window itself takes focus back after a rebuild:
+            # a rebuild is always triggered by a scale/text-scale
+            # change, i.e. a defocus commit, so the window is the
+            # right focus afterwards. Editor and playtest rebuilds
+            # focus the canvas in _rebuild_ui_inner and are left
+            # alone. This uses focus_force, not focus_set: after
+            # the withdraw the app no longer owns the input focus,
+            # and a plain focus_set on the toplevel is then a
+            # no-op (verified under Xvfb - focus stays None). It
+            # only ever fires while focus is nowhere, so it cannot
+            # steal focus from another app: alt-tabbing away
+            # leaves Tk's focus set, never None. The restore runs
+            # twice on purpose: once now, and once 100 ms later -
+            # the X FocusOut from the withdraw is delivered late
+            # and can clear the first one after the event queue
+            # has already gone idle (an after_idle re-check fires
+            # too early, while focus is still the window). The
+            # delayed check only acts while focus is still
+            # nowhere, so it never steals focus the player has
+            # since placed in a text box.
+            if getattr(self, "mode", "play") == "play" and \
+                    getattr(self, "editor", None) is None:
+                def _refocus():
+                    try:
+                        if not self.root.winfo_exists():
+                            return
+                        if getattr(self, "mode", "play") != "play" or \
+                                getattr(self, "editor", None) is not None:
+                            return
+                        if self.root.focus_get() is None:
+                            self.root.focus_force()
+                    except tk.TclError:
+                        pass
+                try:
+                    self.root.focus_force()
+                except tk.TclError:
+                    pass
+                try:
+                    self.root.after(100, _refocus)
+                except tk.TclError:
+                    pass
 
     def _rebuild_ui(self, probe=False):
         """Rebuild the whole layout at the current scales (window
@@ -3658,6 +3884,21 @@ class OrbitalGame:
         mode_keep = self.mode
         sess_keep = list(self.session_levels)
         pt_keep = self._playtest_pos
+        aim_keep = None
+        if mode_keep == "play" and getattr(self, "probes", None):
+            # Stash the launch aim (per probe): the rebuild below
+            # re-runs __init__ + load_level(), which resets the aim
+            # to the 0.00/150.00 defaults. The active probe's aim
+            # lives in the view until a Tab writes it back, so
+            # take it from the view, the rest from the records.
+            # Only a same-level rebuild reaches here (a level
+            # switch calls load_level directly), so the stashed
+            # aim can never leak into another level.
+            aim_keep = ([(pr["has_aim"], pr["angle_deg"], pr["power"])
+                         for pr in self.probes],
+                        getattr(self, "active", 0))
+            aim_keep[0][aim_keep[1]] = (self.has_aim, self.angle_deg,
+                                        self.power)
         ed_keep = None
         if self.editor is not None:
             ed_keep = (self.editor, self.ed_name.get(), self.ed_par.get(),
@@ -3673,6 +3914,20 @@ class OrbitalGame:
         self._playtest_pos = pt_keep
         total = len(self.all_levels())
         self.load_level(min(keep, total - 1))
+        if aim_keep is not None:
+            # Same level, same pads (the pad draw is seeded by the
+            # level index), so the stashed per-probe aims slot back
+            # in by index and the view follows the active probe.
+            for pr, (ha, ad, pw) in zip(self.probes, aim_keep[0]):
+                pr["has_aim"], pr["angle_deg"], pr["power"] = ha, ad, pw
+            if aim_keep[1] < len(self.probes):
+                self.active = aim_keep[1]
+            self._write_view()
+            # the facing is per-probe and load_level reset it to
+            # 0.0: recompute it from the restored aim now, so the
+            # stored facing is true before the next tick redraws
+            self._update_probe_facing()
+            self._sync_sliders()
         if ed_keep is not None:
             # Back into the editor with the work in progress intact -
             # a scale change must never silently throw it away.
@@ -3690,10 +3945,8 @@ class OrbitalGame:
                 self.canvas.focus_set()
             self.ed_name.delete(0, "end")
             self.ed_name.insert(0, ed_keep[1])
-            self.ed_par.delete(0, "end")
-            self.ed_par.insert(0, ed_keep[2])
-            self.ed_burns.delete(0, "end")
-            self.ed_burns.insert(0, ed_keep[3])
+            self._box_set_text(self.ed_par, "par", ed_keep[2])
+            self._box_set_text(self.ed_burns, "burns", ed_keep[3])
             # The ed_tool write-trace fires on every set, even one
             # that restores the same tool - and _ed_tool_changed
             # drops half-drawn work on a real tool switch (a
@@ -3708,12 +3961,10 @@ class OrbitalGame:
                 self._ed_restoring_tool = False
             self.ed_sub.delete(0, "end")
             self.ed_sub.insert(0, ed_keep[5])
-            self.ed_time.delete(0, "end")
-            self.ed_time.insert(0, ed_keep[6])
-            self.ed_probes.delete(0, "end")
-            self.ed_probes.insert(0, ed_keep[7])
-            self.ed_probe_par.delete(0, "end")
-            self.ed_probe_par.insert(0, ed_keep[8])
+            self._box_set_text(self.ed_time, "time", ed_keep[6])
+            self._box_set_text(self.ed_probes, "probes", ed_keep[7])
+            self._box_set_text(self.ed_probe_par, "probe_par",
+                               ed_keep[8])
             self.ed_probe_mode.set(ed_keep[9])
             # The undo/redo stacks too: __init__ re-runs above and
             # resets them to empty, so a scale change mid-edit used
@@ -3742,6 +3993,18 @@ class OrbitalGame:
                 self.draw_editor()
         self._fit_window()
 
+    def _any_probe_flying(self):
+        """True when any probe record is mid-flight: in sim mode
+        the view state is "aim" while another probe flies, so the
+        view state alone cannot tell a scale change whether a
+        flight is live - a rebuild would load the level again and
+        throw the attempt away. Play mode only: in the editor the
+        probe records are not a live flight."""
+        if self.mode != "play":
+            return False
+        return any(pr.get("state") == "fly"
+                   for pr in getattr(self, "probes", None) or [])
+
     def apply_scale(self, scale):
         """Change the window scale: the layout is rebuilt at the new
         size. Any value from 1.00 to 2.00 in hundredths is allowed
@@ -3751,7 +4014,7 @@ class OrbitalGame:
         scale = _valid_scale(scale, self.S)
         if scale == self.S:
             return
-        if self.state == "fly":
+        if self.state == "fly" or self._any_probe_flying():
             # A flight is live (possibly paused): rebuilding the UI
             # would load the level again and throw the attempt away,
             # so refuse and keep the flight. The scale applies once
@@ -3760,11 +4023,11 @@ class OrbitalGame:
             self.message = "Finish or reset the flight first."
             self._sync_scale_controls()
             if hasattr(self, "scale_entry"):
-                self.scale_entry.delete(0, "end")
-                self.scale_entry.insert(0, "%.2f" % self.S)
+                self._box_set_text(self.scale_entry, "scale",
+                                   "%.2f" % self.S)
             if hasattr(self, "text_entry"):
-                self.text_entry.delete(0, "end")
-                self.text_entry.insert(0, "%.2f" % self.T)
+                self._box_set_text(self.text_entry, "text_scale",
+                                   "%.2f" % self.T)
             self.sync_ui()
             return
         self.save["settings"]["scale"] = scale
@@ -3791,17 +4054,17 @@ class OrbitalGame:
         text_scale = _valid_scale(text_scale, self.T)
         if text_scale == self.T:
             return
-        if self.state == "fly":
+        if self.state == "fly" or self._any_probe_flying():
             # Same refusal as a window-scale change mid-flight:
             # rebuilding would throw the live attempt away.
             self.message = "Finish or reset the flight first."
             self._sync_scale_controls()
             if hasattr(self, "scale_entry"):
-                self.scale_entry.delete(0, "end")
-                self.scale_entry.insert(0, "%.2f" % self.S)
+                self._box_set_text(self.scale_entry, "scale",
+                                   "%.2f" % self.S)
             if hasattr(self, "text_entry"):
-                self.text_entry.delete(0, "end")
-                self.text_entry.insert(0, "%.2f" % self.T)
+                self._box_set_text(self.text_entry, "text_scale",
+                                   "%.2f" % self.T)
             self.sync_ui()
             return
         self.save["settings"]["text_scale"] = text_scale
@@ -3823,6 +4086,7 @@ class OrbitalGame:
                  "trail_colors": [], "trail_color": COLORS["probe"],
                  "particle_colors": [],
                  "particle_color": COLORS["probe"],
+                 "probe_shapes": [], "probe_shape": "Circle",
                  "stats": {k: 0 for k in STAT_KEYS},
                  "settings": {"sound": True, "preview": True,
                               "ghosts": True, "scale": 1.0,
@@ -3949,13 +4213,18 @@ class OrbitalGame:
                         out[field] = shifted
                 out["campaign_len"] = len(LEVELS)
                 # Recently pasted / imported level codes, newest first.
+                # Duplicates are meaningless here, so they are dropped
+                # first-seen, like the probe shapes below.
                 _raw_codes = data.get("recent_codes", [])
                 if not isinstance(_raw_codes, list):
                     _raw_codes = []
-                out["recent_codes"] = [
-                    str(c) for c in _raw_codes
-                    if isinstance(c, str) and c.startswith(LEVEL_CODE_PREFIX)
-                ][:8]
+                out["recent_codes"] = []
+                for c in _raw_codes:
+                    if isinstance(c, str) \
+                            and c.startswith(LEVEL_CODE_PREFIX) \
+                            and c not in out["recent_codes"]:
+                        out["recent_codes"].append(c)
+                out["recent_codes"] = out["recent_codes"][:8]
                 # Records keyed past the last persistent level are
                 # leftovers from session levels (Random / playtest):
                 # they share the index space but vanish when the game
@@ -3985,20 +4254,28 @@ class OrbitalGame:
                         continue
                 # Orbytes, probe colors and achievements: earned and
                 # bought in play, so keep only well-formed values.
+                # Duplicates are meaningless in the owned-color
+                # lists, so they are dropped first-seen, like the
+                # probe shapes below.
                 try:
                     out["orbytes"] = max(0, int(data.get("orbytes", 0)))
                 except (TypeError, ValueError):
                     out["orbytes"] = 0
-                out["colors"] = [c for c in _guard_list(
-                    data.get("colors", []))
-                    if isinstance(c, str)
-                    and c in PROBE_COLOR_HEX]
-                out["trail_colors"] = [
-                    c for c in _guard_list(data.get("trail_colors", []))
-                    if isinstance(c, str) and c in PROBE_COLOR_HEX]
-                out["particle_colors"] = [
-                    c for c in _guard_list(data.get("particle_colors", []))
-                    if isinstance(c, str) and c in PROBE_COLOR_HEX]
+                out["colors"] = []
+                for c in _guard_list(data.get("colors", [])):
+                    if isinstance(c, str) and c in PROBE_COLOR_HEX \
+                            and c not in out["colors"]:
+                        out["colors"].append(c)
+                out["trail_colors"] = []
+                for c in _guard_list(data.get("trail_colors", [])):
+                    if isinstance(c, str) and c in PROBE_COLOR_HEX \
+                            and c not in out["trail_colors"]:
+                        out["trail_colors"].append(c)
+                out["particle_colors"] = []
+                for c in _guard_list(data.get("particle_colors", [])):
+                    if isinstance(c, str) and c in PROBE_COLOR_HEX \
+                            and c not in out["particle_colors"]:
+                        out["particle_colors"].append(c)
                 valid_probe = set(PROBE_COLOR_HEX.values()) \
                     | {COLORS["probe"]}
                 pc = str(data.get("probe_color", COLORS["probe"]))
@@ -4010,6 +4287,22 @@ class OrbitalGame:
                 pc2 = str(data.get("particle_color", COLORS["probe"]))
                 out["particle_color"] = pc2 if pc2 in valid_probe \
                     else COLORS["probe"]
+                # Probe shapes: bought shapes are a list of valid
+                # names (Circle is free and never listed); the
+                # current shape must be owned, or it reads as
+                # Circle.
+                out["probe_shapes"] = []
+                for s in _guard_list(data.get("probe_shapes", [])):
+                    if isinstance(s, str) and s in PROBE_SHAPES \
+                            and s != "Circle" \
+                            and s not in out["probe_shapes"]:
+                        out["probe_shapes"].append(s)
+                ps = str(data.get("probe_shape", "Circle"))
+                out["probe_shape"] = ps \
+                    if ps in PROBE_SHAPES \
+                    and (ps == "Circle"
+                         or ps in out["probe_shapes"]) \
+                    else "Circle"
                 _raw_ach = data.get("achievements", {})
                 if not isinstance(_raw_ach, dict):
                     _raw_ach = {}
@@ -4202,7 +4495,7 @@ class OrbitalGame:
                 "state": "pad", "pad_idx": pidx, "dock_idx": None,
                 "burns": 0, "trail": [], "has_aim": False,
                 "angle_deg": 0.0, "power": 150.0, "ftime": 0.0,
-                "wh_cd": 0.0, "wh_pair": -1})
+                "wh_cd": 0.0, "wh_pair": -1, "facing": 0.0})
         self.active = 0
         self.docked = 0
         self.docked_docks = set()
@@ -4252,6 +4545,7 @@ class OrbitalGame:
         self.drag = None
         self.burn_aim = None
         self.angle_deg = 0.0
+        self._probe_facing = 0.0   # shaped probe faces the aim (0 = right)
         self.power = 150.0
         self.has_aim = False         # no aim shown until the player aims
         self.wh_cd = 0.0
@@ -4297,6 +4591,10 @@ class OrbitalGame:
         pr["angle_deg"], pr["power"] = self.angle_deg, self.power
         pr["ftime"] = self.flight_time
         pr["wh_cd"], pr["wh_pair"] = self.wh_cd, self.wh_pair
+        # the facing is per-probe too: a slow probe holds the
+        # facing it had, not the one the player set on another
+        # probe while Tabbed away (see _update_probe_facing)
+        pr["facing"] = self._probe_facing
         # only a probe still in play takes its state from the view:
         # a docked / lost probe keeps that state even when the view
         # is read back while switching to the next probe
@@ -4318,6 +4616,7 @@ class OrbitalGame:
         self.angle_deg, self.power = pr["angle_deg"], pr["power"]
         self.flight_time = pr["ftime"]
         self.wh_cd, self.wh_pair = pr["wh_cd"], pr["wh_pair"]
+        self._probe_facing = pr.get("facing", 0.0)
         if pr["state"] == "pad":
             self.state = "aim"
         elif pr["state"] == "fly":
@@ -4341,6 +4640,12 @@ class OrbitalGame:
         switch at all - the game alone drives which probe is
         active, one probe at a time."""
         if self.mode != "play" or self.paused:
+            return
+        if self.drag is not None:
+            # a drag belongs to the active probe: switching
+            # mid-drag would hand the drag to another probe's
+            # view (its pad), re-aiming that probe's launch
+            # instead of the burn being dragged
             return
         if len(self.probes) <= 1 or self.state in ("won", "ended"):
             return
@@ -4388,16 +4693,25 @@ class OrbitalGame:
             return
         self.load_level(self.level_i)
 
-    def _key(self, seq, fn):
+    def _key(self, seq, fn, break_in_play=False):
         """Bind a hotkey that stays silent while the player is typing
         in a text field (level name, description, dialogs). Without
         this, typing 'r' in the level name would reset the mission,
-        and typing a space would launch the ship."""
+        and typing a space would launch the ship. With
+        break_in_play, the binding also swallows the key in play
+        mode: Tab is the probe-cycle key, and without the break
+        Tk's focus traversal moves focus into the next text box
+        after cycling - the next Tab then lands in the box instead
+        of cycling, and typing goes into the box. While a text
+        box has focus the handler returns early with no break, so
+        Tab still moves between boxes while typing."""
         def handler(_event):
             w = self.root.focus_get()
             if isinstance(w, (tk.Entry, tk.Text, tk.Spinbox)):
                 return
             fn()
+            if break_in_play and self.mode == "play":
+                return "break"
         self.root.bind(seq, handler)
 
     def _on_wheel_guarded(self, event):
@@ -4417,7 +4731,31 @@ class OrbitalGame:
         if self.paused:
             self.message = "Paused. H to resume."
 
-    def _on_focus_out(self, _event):
+    def _click_defocus(self, event):
+        """Clicking anywhere that is not a text box drops keyboard
+        focus to the window itself: the insert caret disappears,
+        keystrokes stop going into the box, and the game hotkeys
+        work again (they stay silent while a text box has focus -
+        see _key). Clicking INTO a text box is left alone: the
+        box's own class binding focuses it first, and this
+        handler runs after it, so the isinstance check sees the
+        box. A Menubutton (the editor's probe-mode dropdown) is
+        left alone too: its posted menu owns the keyboard while
+        it is open. Focus-only: nothing here eats or re-routes
+        the click, so buttons, sliders, canvas drags and list
+        selections all still work. The move generates a real
+        FocusOut on the box, so its commit/clamp runs and the
+        white typing tint clears."""
+        w = event.widget
+        if isinstance(w, (tk.Entry, tk.Text, tk.Spinbox,
+                          tk.Menubutton)):
+            return
+        try:
+            w.winfo_toplevel().focus_set()
+        except tk.TclError:
+            pass
+
+    def _on_focus_out(self, event):
         """Auto-pause a flight when the window loses focus (alt-tab),
         so the 25-second clock doesn't eat the run. Only mid-flight;
         the Pause on unfocus setting turns it off. In sim mode the
@@ -4425,7 +4763,13 @@ class OrbitalGame:
         another probe is still flying, so the check is whether the
         view is flying OR any probe record is flying - the old
         state == "fly" test alone let the run keep going while the
-        player was alt-tabbed."""
+        player was alt-tabbed. Only a FocusOut on the window
+        itself counts: a child widget losing focus to another
+        widget in this window (typing in a box, then clicking
+        the canvas - see _click_defocus) also reaches this
+        binding through bindtags, and that must not pause."""
+        if event.widget is not self.root:
+            return
         if self.mode != "play" or self.paused:
             return
         if self.state != "fly" and not any(
@@ -4490,7 +4834,7 @@ class OrbitalGame:
             "flagged": set(self.flyby_flagged), "wh_cd": self.wh_cd,
             "wh_pair": self.wh_pair,
             "angle": self.angle_deg, "power": self.power,
-            "has_aim": self.has_aim,
+            "has_aim": self.has_aim, "facing": self._probe_facing,
             "probes": [{k: (list(v) if isinstance(v, list) else v)
                         for k, v in pr.items()}
                        for pr in self.probes]})
@@ -4535,6 +4879,11 @@ class OrbitalGame:
         self.wh_pair = snap["wh_pair"]
         self.angle_deg, self.power = snap["angle"], snap["power"]
         self.has_aim = snap["has_aim"]
+        # the facing rewinds with the snapshot too: undoing to a
+        # slow state restores the facing from snapshot time, not
+        # the post-burn facing the probe has now
+        self._probe_facing = snap.get("facing", 0.0)
+        self.probes[self.active]["facing"] = self._probe_facing
         # the other probes rewind with the clock too (sim mode):
         # a probe still in play (pad / fly) goes back to its
         # snapshot; a docked or lost probe keeps its outcome, so
@@ -4572,18 +4921,72 @@ class OrbitalGame:
         self.angle_var.set(self.angle_deg)
         self.power_var.set(self.power)
         self._syncing = False
-        self.angle_out.config(text=f"{self.angle_deg:.0f}°")
-        self.power_out.config(text=f"{self.power:.0f}")
+        self._last_applied_aim = (self.angle_deg, self.power)
+        self._sync_aim_boxes()
+
+    def _sync_aim_boxes(self):
+        """Show the current aim in the typeable Angle/Power boxes:
+        a box the user is typing in is left alone, but its
+        committed baseline is still recorded, so the typing tint
+        compares against the true aim (see _box_key_typed)."""
+        if hasattr(self, "angle_entry"):
+            self._box_committed["angle"] = "%.2f" % self.angle_deg
+            if self.root.focus_get() is not self.angle_entry:
+                self._box_set_text(self.angle_entry, "angle",
+                                   "%.2f" % self.angle_deg)
+        if hasattr(self, "power_entry"):
+            self._box_committed["power"] = "%.2f" % self.power
+            if self.root.focus_get() is not self.power_entry:
+                self._box_set_text(self.power_entry, "power",
+                                   "%.2f" % self.power)
 
     def _slider_moved(self, _value):
         if self._syncing:
             return
         angle = float(self.angle_var.get())
         power = float(self.power_var.get())
-        self.angle_out.config(text=f"{angle:.0f}°")
-        self.power_out.config(text=f"{power:.0f}")
-        if self.paused or self.mode != "play":
+        self._sync_aim_boxes_for(angle, power)
+        if self._apply_slider_aim(angle, power):
             return
+        # The aim cannot move right now (paused, won / ended, or
+        # the burn budget spent): put the sliders and the boxes
+        # back to the last aim that did apply, instead of showing
+        # a drag that never happened.
+        old_angle, old_power = getattr(
+            self, "_last_applied_aim", (self.angle_deg, self.power))
+        self._syncing = True
+        try:
+            self.angle_var.set(old_angle)
+            self.power_var.set(old_power)
+        finally:
+            self._syncing = False
+        self._sync_aim_boxes_for(old_angle, old_power)
+
+    def _sync_aim_boxes_for(self, angle, power):
+        """Show a slider drag in the typeable boxes live (a box the
+        user is typing in is left alone - same rule as the scale
+        sliders)."""
+        if hasattr(self, "angle_entry"):
+            self._box_committed["angle"] = "%.2f" % angle
+            if self.root.focus_get() is not self.angle_entry:
+                self._box_set_text(self.angle_entry, "angle",
+                                   "%.2f" % angle)
+        if hasattr(self, "power_entry"):
+            self._box_committed["power"] = "%.2f" % power
+            if self.root.focus_get() is not self.power_entry:
+                self._box_set_text(self.power_entry, "power",
+                                   "%.2f" % power)
+
+    def _apply_slider_aim(self, angle, power):
+        """The aim itself, shared by the sliders and the typeable
+        boxes: in "aim" the values are the launch, in "fly" they
+        aim a correction burn (up to the burn cap). Returns True
+        when the aim actually moved: while paused, after a win /
+        run end, or with the burn budget spent, the aim cannot
+        move - and the caller must put the box / slider back
+        instead of showing a value the aim does not have."""
+        if self.paused or self.mode != "play":
+            return False
         if self.state == "aim":
             self.angle_deg = angle
             self.power = power
@@ -4598,8 +5001,66 @@ class OrbitalGame:
             self.burn_aim = (self.x + math.cos(r) * dv / BURN_SCALE,
                              self.y + math.sin(r) * dv / BURN_SCALE)
             self.message = "Burn aimed with the sliders - SPACE to fire."
+        else:
+            return False
+        self._last_applied_aim = (angle, power)
+        return True
+
+    def _angle_box_changed(self):
+        """Commit the typed angle: hundredths only, -180..180
+        (above clamps to 180, below to -180); bad text resets the
+        box to the current aim, like the scale boxes. The slider
+        follows the box, and the aim itself follows the slider
+        rules (launch aim, or a burn aim mid-flight)."""
+        v = _parse_hundredths(self.angle_entry.get(),
+                              allow_negative=True)
+        if v is None:
+            self._box_set_text(self.angle_entry, "angle",
+                               "%.2f" % float(self.angle_var.get()))
+            return
+        new = round(max(-180.0, min(180.0, v)), 2)
+        old_angle = float(self.angle_var.get())
+        self.angle_var.set(new)
+        self._box_set_text(self.angle_entry, "angle", "%.2f" % new)
+        if not self._apply_slider_aim(new, float(self.power_var.get())):
+            # The aim cannot move right now (paused, won / ended,
+            # or the burn budget spent): the typed value never
+            # applied, so put the box back to the true aim instead
+            # of showing a value the aim does not have.
+            self.angle_var.set(old_angle)
+            self._box_set_text(self.angle_entry, "angle",
+                               "%.2f" % old_angle)
+            return
+
+    def _power_box_changed(self):
+        """Commit the typed power: hundredths only, 40..240 (above
+        clamps to 240, below to 40); bad text resets the box to
+        the current power, like the scale boxes."""
+        v = _parse_hundredths(self.power_entry.get())
+        if v is None:
+            self._box_set_text(self.power_entry, "power",
+                               "%.2f" % float(self.power_var.get()))
+            return
+        new = round(max(POWER_MIN, min(POWER_MAX, v)), 2)
+        old_power = float(self.power_var.get())
+        self.power_var.set(new)
+        self._box_set_text(self.power_entry, "power", "%.2f" % new)
+        if not self._apply_slider_aim(float(self.angle_var.get()), new):
+            # See _angle_box_changed: a typed value that cannot
+            # apply must not sit in the box as if it had.
+            self.power_var.set(old_power)
+            self._box_set_text(self.power_entry, "power",
+                               "%.2f" % old_power)
+            return
 
     def aim_from_point(self, mx, my):
+        if self.paused or self.mode != "play":
+            return   # the aim cannot move while paused (see
+                     # _apply_slider_aim); the mouse handlers gate
+                     # on paused too, but the method itself must
+                     # not move the aim either - a release that
+                     # lands while paused reaches it through
+                     # _release_at
         dx, dy = mx - self.x, my - self.y
         dist = math.hypot(dx, dy)
         if dist < 6:
@@ -4621,8 +5082,15 @@ class OrbitalGame:
 
     def on_double_click(self, event):
         """Double-click a planet in the editor to rename it. The
-        first click of the pair starts a drag, so clear it."""
-        if self.mode != "editor" or self.editor is None:
+        first click of the pair starts a drag, so clear it. In
+        play mode a quick second press arrives as a Double event
+        instead of a ButtonPress (a third as Triple): without
+        this, a fast re-press to re-aim would silently start no
+        drag, so the Double/Triple is treated as a press there."""
+        if self.mode != "editor":
+            self.on_press(event)
+            return
+        if self.editor is None:
             return
         gx, gy = event.x / self.S, event.y / self.S
         ed = self.editor
@@ -4701,6 +5169,14 @@ class OrbitalGame:
             self.ed_release(x, y)
             return
         if self.drag is None:
+            return
+        if self.paused:
+            # A drag started before the pause must not move the aim
+            # (or set a burn aim) when the mouse is released while
+            # paused: the aim cannot move while paused, and the drag
+            # is over - the mouse was let go - so it is cleared
+            # instead of resuming stale on unpause.
+            self.drag = None
             return
         self.drag = None
         if self.state == "aim":
@@ -4785,6 +5261,18 @@ class OrbitalGame:
         self.push_undo()
         self.vx += dvx
         self.vy += dvy
+        # A burn is a deliberate change of direction: face the new
+        # trajectory at once, even when the burn leaves the probe
+        # crawling below FACING_MIN_SPEED - the per-tick hold in
+        # _update_probe_facing would otherwise keep the old facing
+        # while the probe creeps off in its new direction (seen
+        # live: a burn to 4.8 px/s at -72 deg kept pointing 0 deg
+        # forever in empty space). The hold still governs the
+        # ticks after, so a slow probe under gravity keeps this
+        # facing until it speeds back up instead of jittering.
+        if math.hypot(self.vx, self.vy) > FACING_BURN_MIN_SPEED:
+            self._probe_facing = math.degrees(
+                math.atan2(self.vy, self.vx))
         self.probes[self.active]["burns"] += 1
         self.total_burns += 1
         self.burns_used = self.total_burns
@@ -4966,7 +5454,11 @@ class OrbitalGame:
     def _step_sim_probes(self, dt_frame):
         """Step every flying probe that is not the active one (sim
         mode): physics, wormhole, hit check, pickups, timeout. The
-        view is untouched - these records move on their own."""
+        view is untouched - these records move on their own,
+        including their facing: gravity bends a probe while the
+        player is Tabbed away, so the record tracks the velocity
+        with the same rule as the active probe (see
+        _update_probe_facing)."""
         # a moving wormhole pair is evaluated on the mission clock
         wh_now = wormholes_at(self.wormholes, self.clock) \
             if self.wormholes else ()
@@ -5017,6 +5509,21 @@ class OrbitalGame:
                 self._collect_pickups(pr["x"], pr["y"])
             if pr["state"] != "fly":
                 continue
+            # sim facing: a non-active flying probe bends under
+            # gravity while Tabbed away, so track its velocity in
+            # the record - same rule as the active probe (above
+            # FACING_MIN_SPEED it follows the velocity, below it
+            # the last facing holds, so the shape never jitters).
+            # The burn rule (FACING_BURN_MIN_SPEED) is for burns
+            # only and does not apply here; per-probe, so one
+            # probe's bend never touches another's record. Tabbing
+            # back then shows the bent direction at once, with no
+            # one-frame stale flash - and while slow it holds the
+            # last above-5 direction, exactly as if it had stayed
+            # active the whole time.
+            if math.hypot(pr["vx"], pr["vy"]) > FACING_MIN_SPEED:
+                pr["facing"] = math.degrees(
+                    math.atan2(pr["vy"], pr["vx"]))
             pr["trail"].append((pr["x"], pr["y"]))
             pr["trail"] = pr["trail"][-TRAIL_MAX:]
             self.spawn_particles(pr["x"], pr["y"], "engine", 2,
@@ -5365,6 +5872,138 @@ class OrbitalGame:
             self.canvas.itemconfig(self.it_aim, fill=col)
         except Exception:
             pass
+
+    def probe_shape(self):
+        """The probe's current shape: the bought shape from the
+        shop, or the default Circle. An unowned shape (a
+        hand-edited save) reads as Circle."""
+        name = self.save.get("probe_shape", "Circle")
+        if name in PROBE_SHAPES and (name == "Circle" or name in
+                                      self.save.get("probe_shapes", [])):
+            return name
+        return "Circle"
+
+    def _apply_probe_shape(self):
+        """Rebuild the probe canvas item after a shop change (an
+        oval and a polygon are different item types, so the item
+        is recreated, not reconfigured)."""
+        try:
+            self._create_probe_item()
+        except Exception:
+            pass
+
+    def _create_probe_item(self):
+        """(Re)create the probe canvas item in the current shape:
+        a true oval for Circle, a polygon for the others. The
+        item is positioned by draw_frame every tick. The ghost
+        needs nothing here: it is a path line, not a probe."""
+        c = self.canvas
+        X = self.X
+        old = getattr(self, "it_probe", None)
+        if old is not None:
+            try:
+                c.delete(old)
+            except tk.TclError:
+                pass
+        col = self.probe_color()
+        if self.probe_shape() == "Circle":
+            self.it_probe = c.create_oval(
+                X(self.x - 6), X(self.y - 6),
+                X(self.x + 6), X(self.y + 6),
+                fill=col, outline="#fff3c4")
+        else:
+            self._update_probe_facing()
+            pts = probe_shape_points(self.probe_shape(), self.x, self.y,
+                                     angle_deg=self._probe_facing)
+            self.it_probe = c.create_polygon(
+                *[X(v) for v in pts], fill=col, outline="#fff3c4")
+
+    def _aimed_burn_dir(self, mx, my):
+        """Direction (degrees) the dotted burn preview leaves the
+        probe, or None when it has no meaningful direction. The
+        preview starts from the post-burn velocity (current
+        velocity + burn thrust) and simulates ahead, so its first
+        segment is one physics step from here, gravity included -
+        that is the line the player sees, and the tip must match
+        it. The burn aim and the path differ whenever the probe
+        is already moving or gravity bends it (the screenshot:
+        aim -70 deg, path +6 deg), so facing the aim would point
+        the shape at the thrust, not at where the probe is about
+        to go. One step at the preview's own dt (1/60 s) over the
+        planet snapshot one preview step ahead of the clock - the
+        same quantities predict_path starts from - so the tip
+        agrees with the drawn line even close to a planet, where
+        a single gravity step already bends it. Wormholes are not
+        folded in: a probe sitting on a mouth warps on the next
+        tick, so the preview's first segment is unaffected in
+        practice. Below FACING_BURN_MIN_SPEED the direction is
+        meaningless - a burn that leaves the probe effectively
+        stopped has no trajectory to point at - so the old facing
+        stands (a drag point within 6 px of the probe is
+        meaningless too, handled by the caller)."""
+        dvx, dvy = self.burn_dv(mx, my)
+        vx, vy = self.vx + dvx, self.vy + dvy
+        specs = getattr(self, "specs", None)
+        if specs is not None:
+            planets = planet_snapshot(specs, self.clock + 1.0 / 60.0)
+        else:
+            planets = getattr(self, "planets", ())
+        ax, ay = gravity_at(self.x, self.y, planets)
+        vx += ax / 60.0
+        vy += ay / 60.0
+        if math.hypot(vx, vy) <= FACING_BURN_MIN_SPEED:
+            return None
+        return math.degrees(math.atan2(vy, vx))
+
+    def _update_probe_facing(self):
+        """Refresh the shaped probe's facing, in screen coords
+        (0 = right, positive = clockwise on screen): the velocity
+        direction in flight, the aim direction on the pad. While a
+        correction burn is aimed in flight, though, the probe faces
+        the direction the dotted preview leaves it - the predicted
+        post-burn trajectory (see _aimed_burn_dir) - not the burn
+        aim itself: the aim and the path differ whenever the probe
+        is already moving or gravity bends it, and the player
+        watches the path, not the thrust. The drag point while the
+        mouse is held, or the stored burn aim after the drag is
+        released - the burn stays armed until Space fires it, R
+        resets, or the level reloads, so the shape keeps pointing
+        down the previewed path. On the pad there is no velocity
+        and no preview, so the probe still faces the launch aim
+        there. Below FACING_MIN_SPEED the last facing holds, so
+        the shape never jitters or flips when the probe nearly
+        stops, while paused, or after a win; won/ended hold too
+        (velocity is frozen there). The aimed burn still wins over
+        the hold, because an aimed burn is a deliberate direction,
+        not noise. Only the active probe wears a shape, and self.vx /
+        self.vy / self.angle_deg are always the active probe's, so
+        the facing follows it through Tab switches and burns."""
+        facing = getattr(self, "_probe_facing", 0.0)
+        if self.state == "fly":
+            aim = self.drag if self.drag is not None else self.burn_aim
+            if aim is not None:
+                dx, dy = aim[0] - self.x, aim[1] - self.y
+                if math.hypot(dx, dy) >= 6.0:
+                    pd = self._aimed_burn_dir(aim[0], aim[1])
+                    if pd is not None:
+                        facing = pd
+            elif math.hypot(self.vx, self.vy) > FACING_MIN_SPEED:
+                facing = math.degrees(math.atan2(self.vy, self.vx))
+        elif self.state == "aim":
+            facing = self.angle_deg
+        self._probe_facing = facing
+
+    def _probe_item_coords(self, x, y):
+        """Canvas coords for the probe item at (x, y): the oval's
+        bounding box for Circle, the polygon points otherwise -
+        both in field coords, for draw_frame's PTS(). The polygon
+        is rotated to the probe's current facing (see
+        _update_probe_facing); Circle has no orientation."""
+        if self.probe_shape() == "Circle":
+            return [x - 6, y - 6, x + 6, y + 6]
+        self._update_probe_facing()
+        return probe_shape_points(self.probe_shape(), x, y,
+                                  angle_deg=self._probe_facing)
 
     def _particle_shades(self, family):
         """Shades for a burst-particle family. Danger stays red, and
@@ -5902,10 +6541,7 @@ class OrbitalGame:
         for _ in range(48):
             self.it_particles.append(c.create_oval(
                 0, 0, 0, 0, fill="", outline="", state="hidden"))
-        self.it_probe = c.create_oval(X(self.x - 6), X(self.y - 6),
-                                      X(self.x + 6), X(self.y + 6),
-                                      fill=self.probe_color(),
-                                      outline="#fff3c4")
+        self._create_probe_item()
         # the other probes (multi-probe levels): small dots so the
         # player can see where the rest of the fleet is - one per
         # probe, the active one stays hidden (it is the full-size
@@ -6273,8 +6909,8 @@ class OrbitalGame:
             self._show(self.it_crash, PTS([self.x, self.y]))
         else:
             self._hide(self.it_crash)
-            self._show(self.it_probe, PTS([self.x - 6, self.y - 6,
-                                           self.x + 6, self.y + 6]))
+            self._show(self.it_probe,
+                       PTS(self._probe_item_coords(self.x, self.y)))
         # the other probes: small dots at their records (hidden when
         # docked or lost - only pad / flying probes are on the field;
         # the active probe is the full-size one, not a dot)
@@ -6432,17 +7068,16 @@ class OrbitalGame:
             self.ed_name.insert(0, shown_name)
             self.ed_sub.delete(0, "end")
             self.ed_sub.insert(0, lv.get("sub", ""))
-            self.ed_par.delete(0, "end")
-            self.ed_par.insert(0, str(lv["par"]))
-            self.ed_burns.delete(0, "end")
-            self.ed_burns.insert(0, str(lv["max_burns"]))
-            self.ed_time.delete(0, "end")
-            self.ed_time.insert(0, "%g" % float(
-                lv.get("time_limit", FLIGHT_TIMEOUT)))
-            self.ed_probes.delete(0, "end")
-            self.ed_probes.insert(0, str(level_probes(lv)))
-            self.ed_probe_par.delete(0, "end")
-            self.ed_probe_par.insert(0, str(level_probe_par(lv)))
+            self._box_set_text(self.ed_par, "par", str(lv["par"]))
+            self._box_set_text(self.ed_burns, "burns",
+                               str(lv["max_burns"]))
+            self._box_set_text(self.ed_time, "time",
+                               "%g" % float(
+                                   lv.get("time_limit", FLIGHT_TIMEOUT)))
+            self._box_set_text(self.ed_probes, "probes",
+                               str(level_probes(lv)))
+            self._box_set_text(self.ed_probe_par, "probe_par",
+                               str(level_probe_par(lv)))
             self.ed_probe_mode.set(
                 "All at once" if level_probe_mode(lv) == PROBE_MODE_SIM
                 else "One at a time")
@@ -6474,8 +7109,26 @@ class OrbitalGame:
         if old is not None:
             if old.winfo_exists():
                 try:
+                    # Bring it back visibly first: a dialog that
+                    # was withdrawn (or iconified, where the
+                    # window manager allows it) stays unmapped
+                    # through lift/focus/grab alone, so re-opening
+                    # it wedged the game - the modal grab held on
+                    # an invisible window, with the toolbar blocked
+                    # and no way to close it. deiconify on an
+                    # already-mapped window is a no-op.
+                    old.deiconify()
                     old.lift()
                     old.focus_set()
+                    # Re-assert the grab too: a dialog can be
+                    # open but ungrabbed (the guarded grab below
+                    # can fail on a fresh Toplevel, and the
+                    # _grab_dialog retry can give up), and
+                    # re-invoking the opener is the only way the
+                    # player has to reach it again - without this
+                    # the dialog stayed ungrabbed and clicks kept
+                    # leaking through to the game behind it.
+                    old.grab_set()
                 except tk.TclError:
                     pass
                 return None
@@ -6495,14 +7148,117 @@ class OrbitalGame:
         try:
             win.grab_set()
         except tk.TclError:
-            pass
+            # A fresh Toplevel is not viewable yet, so the grab
+            # can fail here the same way it did for the rename
+            # dialogs (154k) - retry once idle instead of leaving
+            # the dialog ungrabbed with clicks leaking through to
+            # the game behind it. The retry is guarded: if the
+            # dialog was destroyed first, it does nothing.
+            def _retry(w=win):
+                if not w.winfo_exists():
+                    return
+                try:
+                    w.grab_set()
+                except tk.TclError:
+                    pass
+            win.after_idle(_retry)
+        # A modal dialog blocks all input while it is open, so a
+        # live flight must pause when one opens - otherwise the
+        # clock keeps eating the run while the player cannot act.
+        # Unlike alt-tab this is not the player's choice, so it
+        # pauses regardless of the pause-on-unfocus setting, and
+        # only when a probe is actually flying (the same fly-only
+        # rule as _on_focus_out - a dialog in aim state, or from
+        # the editor, never pauses). Re-raise of an already-open
+        # dialog returns above and never reaches this.
+        if self.mode == "play" and not self.paused and (
+                getattr(self, "state", "aim") == "fly" or any(
+                    pr.get("state") == "fly"
+                    for pr in getattr(self, "probes", []))):
+            self.toggle_pause()
+        # The modal grab swallows the mouse release, so a drag
+        # held when the dialog opens would never reach
+        # _release_at: it would go stale, and Space would fire it
+        # after the dialog closes (and the flight resumes) without
+        # the player ever re-aiming. End it here, the way a
+        # release while paused does. A completed burn aim is not
+        # a held drag and survives, as it should.
+        self.drag = None
 
         def _forget(event, k=key, w=win):
             if event.widget is w:
                 self._open_dialogs.pop(k, None)
+                # When the last dialog closes, hand focus back to
+                # the main window: without this, focus is left
+                # nowhere and the next hotkey never reaches the
+                # game (on Windows the window manager usually
+                # restores it, but under Xvfb - and any manager
+                # that does not - it stays lost). Only when no
+                # dialog remains: closing one of two open dialogs
+                # leaves focus inside the one still open.
+                if not self._open_dialogs:
+                    try:
+                        if self.root.winfo_exists():
+                            self.root.focus_set()
+                    except tk.TclError:
+                        pass
+                else:
+                    # The grab dies with the window that held it:
+                    # hand it back to the dialog still open, or
+                    # the modal parent is left ungrabbed and
+                    # clicks leak through to the game behind it
+                    # (proven: closing the My-levels rename left
+                    # My levels with no grab at all). Only the
+                    # grab: focus is deliberately NOT moved here -
+                    # the game restores focus only when the LAST
+                    # dialog closes (154i), and the window manager
+                    # restores it to the remaining dialog on real
+                    # systems. Moving it here also broke the last
+                    # close: focus sat in the dialog being destroyed,
+                    # so the final root.focus_set() found no X
+                    # focus left to work with.
+                    try:
+                        rest = next(
+                            reversed(self._open_dialogs.values()))
+                        if rest.winfo_exists():
+                            rest.grab_set()
+                    except tk.TclError:
+                        pass
 
         win.bind("<Destroy>", _forget)
+        # Clicking anywhere that is not a text box drops focus
+        # (see _click_defocus): the dialog's own entries keep
+        # working, and focus never escapes to the main window
+        # while this modal dialog is open.
+        win.bind("<Button-1>", self._click_defocus)
+        win.bind("<Button-2>", self._click_defocus)
+        win.bind("<Button-3>", self._click_defocus)
         return win
+
+    def _grab_dialog(self, win):
+        """Take the modal grab for a finished dialog window. A
+        fresh Toplevel is not viewable yet when its builder runs,
+        so grabbing mid-build raises "grab failed: window not
+        viewable" and aborts the rest of the build - the rename
+        dialogs used to grab before their buttons existed, and
+        came up buttonless with no Return binding. Call this
+        only once the dialog is fully built (and fitted): force
+        the mapping through first, then grab; if it still is not
+        viewable, retry once idle - the dialog is complete by
+        then, so at worst it is briefly non-modal instead of
+        broken."""
+        try:
+            win.update_idletasks()
+            win.grab_set()
+        except tk.TclError:
+            def _retry(w=win):
+                if not w.winfo_exists():
+                    return
+                try:
+                    w.grab_set()
+                except tk.TclError:
+                    pass
+            win.after_idle(_retry)
 
     def _fit_dialog(self, win):
         """Put a finished dialog fully on screen. Centres it on
@@ -6717,7 +7473,10 @@ class OrbitalGame:
 
     def _editor_level(self, name_suffix=""):
         ed = self.editor
-        self._ed_commit_speed_boxes()
+        # Save / Playtest commit the level and selection boxes
+        # (a typed value is capped and written back), but never
+        # the Deg setting: Deg is global, not level data (F26 4a).
+        self._ed_commit_all_boxes(include_deg=False)
         try:
             par = int(self.ed_par.get())
         except Exception:
@@ -6743,6 +7502,16 @@ class OrbitalGame:
             probe_par = 1
         probes = max(1, min(len(ed["starts"]), probes))
         probe_par = max(1, min(len(ed["targets"]), probes, probe_par))
+        # the boxes show what was saved, not what was typed: the
+        # cross-clamps above (probes against pads, probe par
+        # against docks and probes, burns against par) are the
+        # final authority, and the box must match the level
+        self._box_set_text(self.ed_par, "par", str(par))
+        self._box_set_text(self.ed_burns, "burns", str(burns))
+        self._box_set_text(self.ed_time, "time", "%g" % time_limit)
+        self._box_set_text(self.ed_probes, "probes", str(probes))
+        self._box_set_text(self.ed_probe_par, "probe_par",
+                           str(probe_par))
         probe_mode = PROBE_MODE_SIM if self.ed_probe_mode.get() \
             == "All at once" else PROBE_MODE_SEQ
         if probes <= 1:
@@ -7385,7 +8154,6 @@ class OrbitalGame:
             entry.pack(padx=14, pady=8)
             entry.select_range(0, "end")
             entry.focus_set()
-            dlg.grab_set()
             err = tk.Label(dlg, bg="#0b1020", fg=COLORS["danger"],
                            font=("Consolas", self.FS(10)))
             err.pack()
@@ -7417,6 +8185,7 @@ class OrbitalGame:
                       activebackground="#22335c", relief="flat", padx=12,
                       pady=4, takefocus=0).pack(side="left", padx=4)
             self._fit_dialog(dlg)
+            self._grab_dialog(dlg)
 
         def go_delete():
             i = selected()
@@ -7512,9 +8281,9 @@ class OrbitalGame:
 
     def rewards_dialog(self):
         """Orbytes shop (probe colors 100, trail colors 50, particle
-        colors 25 orbytes each) and the achievements list. Orbytes
-        come from campaign wins - more stars and later missions pay
-        more, and replays count."""
+        colors 25, probe shapes 200 orbytes each) and the
+        achievements list. Orbytes come from campaign wins - more
+        stars and later missions pay more, and replays count."""
         win, body, buttons = self._scrollable_dialog("rewards")
         if win is None:
             return
@@ -7646,6 +8415,69 @@ class OrbitalGame:
             shop_section("Particle colors", PARTICLE_COST,
                          "particle_colors", "particle_color",
                          self._apply_particle_color)
+            # Probe shapes: the default Circle is free and always
+            # available; the other seven cost SHAPE_COST orbytes
+            # each. A shape is a player setting - it changes how
+            # the probe looks in flight and in the preview below,
+            # never the level, so it stays out of share codes.
+            tk.Label(body, bg="#0b1020", fg=COLORS["text"],
+                     font=("Consolas", self.FS(11), "bold"),
+                     text="Probe shapes").pack(anchor="w", pady=(8, 0))
+            owned_shapes = set(self.save.get("probe_shapes", []))
+            current_shape = self.probe_shape()
+            sgrid = tk.Frame(body, bg="#0b1020")
+            sgrid.pack(anchor="w", pady=(2, 4))
+
+            def buy_shape(name, is_owned):
+                if is_owned:
+                    self.save["probe_shape"] = name
+                    self.store_save()
+                    self._apply_probe_shape()
+                    build()
+                    return
+                if int(self.save.get("orbytes", 0)) < SHAPE_COST:
+                    status.config(
+                        text=f"Not enough orbytes - {name} costs "
+                             f"{SHAPE_COST}. Win campaign missions.",
+                        fg=COLORS["danger"])
+                    return
+                self.save["orbytes"] = \
+                    int(self.save.get("orbytes", 0)) - SHAPE_COST
+                self._bump_stat("orbytes_spent", SHAPE_COST)
+                owned = set(self.save.get("probe_shapes", []))
+                owned.add(name)
+                self.save["probe_shapes"] = sorted(owned)
+                self.save["probe_shape"] = name
+                self.store_save()
+                self._apply_probe_shape()
+                build()
+
+            for i, name in enumerate(PROBE_SHAPES):
+                is_owned = name == "Circle" or name in owned_shapes
+                cell = tk.Frame(sgrid, bg="#0b1020")
+                cell.grid(row=i // 4, column=i % 4, padx=6, pady=4)
+                pv = tk.Canvas(cell, width=36, height=28, bg="#16213c",
+                               highlightthickness=0)
+                pv.pack()
+                if name == "Circle":
+                    pv.create_oval(12, 4, 24, 24,
+                                   fill=self.probe_color(),
+                                   outline="#fff3c4")
+                else:
+                    pts = probe_shape_points(name, 18, 14, 10)
+                    pv.create_polygon(*pts, fill=self.probe_color(),
+                                      outline="#fff3c4")
+                if is_owned:
+                    label = "Selected" if name == current_shape \
+                        else "Select"
+                else:
+                    label = f"Buy · {SHAPE_COST}"
+                tk.Button(cell, text=f"{name}\n{label}",
+                          command=lambda n=name, o=is_owned:
+                          buy_shape(n, o),
+                          bg="#16213c", fg=COLORS["text"],
+                          activebackground="#22335c", relief="flat",
+                          padx=6, pady=2, takefocus=0).pack(pady=(2, 0))
             tk.Label(body, bg="#0b1020", fg=COLORS["text"],
                      font=("Consolas", self.FS(11), "bold"),
                      text="Achievements").pack(anchor="w", pady=(8, 0))
@@ -7748,16 +8580,11 @@ class OrbitalGame:
         # old level's identity
         self.ed_name.delete(0, "end")
         self.ed_sub.delete(0, "end")
-        self.ed_par.delete(0, "end")
-        self.ed_par.insert(0, "2")
-        self.ed_burns.delete(0, "end")
-        self.ed_burns.insert(0, "4")
-        self.ed_time.delete(0, "end")
-        self.ed_time.insert(0, "25")
-        self.ed_probes.delete(0, "end")
-        self.ed_probes.insert(0, "1")
-        self.ed_probe_par.delete(0, "end")
-        self.ed_probe_par.insert(0, "1")
+        self._box_set_text(self.ed_par, "par", "2")
+        self._box_set_text(self.ed_burns, "burns", "4")
+        self._box_set_text(self.ed_time, "time", "25")
+        self._box_set_text(self.ed_probes, "probes", "1")
+        self._box_set_text(self.ed_probe_par, "probe_par", "1")
         self.ed_probe_mode.set("One at a time")
         self.ed_dirty = True
         if before is not None:
@@ -7789,7 +8616,6 @@ class OrbitalGame:
         entry.pack(padx=14, pady=8)
         entry.select_range(0, "end")
         entry.focus_set()
-        win.grab_set()
 
         def do_rename(_event=None):
             name = entry.get().strip()[:18]
@@ -7811,6 +8637,7 @@ class OrbitalGame:
                   relief="flat", padx=12, pady=4,
                   takefocus=0).pack(side="left", padx=4)
         self._fit_dialog(win)
+        self._grab_dialog(win)
 
     @staticmethod
     def _ed_sync_orbit_pos(p):
@@ -7972,6 +8799,85 @@ class OrbitalGame:
                             return mv
         return None
 
+    # Typeable-box helpers (aim boxes + editor boxes): one
+    # committed-value record and one typing tint, shared by both.
+    # The tint is purely visual - it never touches the value, the
+    # selection tracking, or the undo stack.
+    def _box_set_text(self, box, name, text):
+        """Write text into a typeable box and record it as the
+        box's committed value: a commit or a re-sync clears the
+        typing tint and re-baselines it. The caller keeps the box
+        enabled while writing (a disabled box refuses deletes).
+        The textvariable trace (see _box_bind_typing) stays quiet
+        while the write runs, so a programmatic write never
+        tints the box it just re-synced."""
+        self._box_writing.add(name)
+        try:
+            box.delete(0, "end")
+            box.insert(0, text)
+        except tk.TclError:
+            return
+        finally:
+            self._box_writing.discard(name)
+        self._box_committed[name] = text
+        try:
+            box.config(bg="#16213c", fg=COLORS["text"],
+                       insertbackground="#dbe7ff")
+        except tk.TclError:
+            pass
+
+    def _box_bind_typing(self, box, name):
+        """Watch a typeable box for typing: every key release
+        re-checks it against its committed value. A textvariable
+        trace does the same check on every text change - typing,
+        paste, a spinbox arrow - so the tint never depends on one
+        key event arriving: the editor boxes are Spinboxes, and
+        their KeyRelease can be swallowed on the live path while
+        the text still changes (the tint stayed dark in the
+        editor while the angle/power Entry boxes tinted). The
+        trace calls the same _box_key_typed check, and the
+        KeyRelease binding stays as a backstop. The baseline is
+        seeded here from the text the box already shows, so the
+        first keystroke tints instead of silently recording."""
+        box.bind("<KeyRelease>",
+                 lambda _e, b=box, n=name: self._box_key_typed(b, n))
+        try:
+            var = tk.StringVar(value=box.get())
+        except tk.TclError:
+            return
+        box.config(textvariable=var)
+        var.trace_add(
+            "write",
+            lambda *_a, b=box, n=name: self._box_key_typed(b, n))
+        self._box_vars[name] = var
+        self._box_committed[name] = box.get()
+
+    def _box_key_typed(self, box, name):
+        """A key was released in a typeable box: tint it white
+        while its text differs from the committed value (an
+        uncommitted edit), clear the tint when it matches again.
+        A box with no baseline yet records the current text
+        instead of tinting - it was just created or rebuilt.
+        The same check runs from the textvariable trace, so it
+        also stays quiet during a programmatic write."""
+        if name in self._box_writing:
+            return
+        try:
+            cur = box.get()
+        except tk.TclError:
+            return
+        if name not in self._box_committed:
+            self._box_committed[name] = cur
+            return
+        if cur != self._box_committed[name]:
+            # White box, dark text - and a dark caret: the pale
+            # caret is invisible on white.
+            box.config(bg="#ffffff", fg="#16213c",
+                       insertbackground="#16213c")
+        else:
+            box.config(bg="#16213c", fg=COLORS["text"],
+                       insertbackground="#dbe7ff")
+
     def _ed_box_stale(self, name, key):
         """True when the named editor box was last synced for a
         different target than `key` (or was never synced): the
@@ -7997,12 +8903,23 @@ class OrbitalGame:
         try:
             v = float(self.ed_orbit_spd.get())
         except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            # not a number, or inf/nan: put the real value back
+            # right away instead of leaving the bad text until
+            # focus leaves (same pattern as the Size box)
+            self._box_set_text(self.ed_orbit_spd, "orbit",
+                               "%.2f" % tgt["orbit"]["speed"])
             return
         new = _clamp_orbit_speed(v)
         if tgt["orbit"]["speed"] != new:
             self.ed_push_undo()
             tgt["orbit"]["speed"] = new
         self.ed_dirty = True
+        # always write the clamped value back, even when it
+        # already equals the stored speed: typing 9.9 over a
+        # 1.50 orbit must not leave "9.9" in the box
+        self._box_set_text(self.ed_orbit_spd, "orbit", "%.2f" % new)
 
     def _ed_path_spd_changed(self):
         tgt = self._ed_motion_target("path")
@@ -8016,12 +8933,18 @@ class OrbitalGame:
         try:
             v = float(self.ed_path_spd.get())
         except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_path_spd, "path",
+                               "%.1f" % tgt["path"]["speed"])
             return
         new = _clamp_path_speed(v)
         if tgt["path"]["speed"] != new:
             self.ed_push_undo()
             tgt["path"]["speed"] = new
         self.ed_dirty = True
+        # always write the clamped value back (see orbit above)
+        self._box_set_text(self.ed_path_spd, "path", "%.1f" % new)
 
     def _ed_commit_speed_boxes(self):
         """Write both speed boxes and the pulse box into the editor
@@ -8042,8 +8965,14 @@ class OrbitalGame:
 
     def _ed_sync_speed_boxes(self):
         """Show the selected motion's speeds in the boxes (called on
-        every editor redraw). A box with no target is greyed out; a
-        box the user is typing in is left alone."""
+        every editor redraw). A box with no target is greyed out
+        and blank; a box the user is typing in is left alone -
+        but only while it still belongs to the current target: a
+        click that changed the selection makes the recorded key
+        stale, and the box is re-synced to the new target even
+        though it still has focus (clicking the canvas never moves
+        focus out of a box, so a plain focus check would leave
+        the old selection's text sitting there forever)."""
         ed = self.editor
         for kind, box in (("orbit", self.ed_orbit_spd),
                           ("path", self.ed_path_spd)):
@@ -8051,22 +8980,31 @@ class OrbitalGame:
                 else None
             tgt = self._ed_motion_target(kind)
             if tgt is None:
+                if self.root.focus_get() is box \
+                        and self._ed_box_synced.get(kind) == key:
+                    box.config(state="disabled")
+                    continue
+                box.config(state="normal")
+                self._box_set_text(box, kind, "")
                 box.config(state="disabled")
                 self._ed_box_synced[kind] = key
                 continue
             box.config(state="normal")
-            if self.root.focus_get() is box:
+            if self.root.focus_get() is box \
+                    and self._ed_box_synced.get(kind) == key:
                 continue   # don't fight the user's typing
             self._ed_box_synced[kind] = key
             val = tgt[kind]["speed"]
+            text = ("%.2f" % val) if kind == "orbit" \
+                else ("%.1f" % val)
             try:
                 cur = float(box.get())
             except Exception:
                 cur = None
             if cur is None or abs(cur - val) > 1e-9:
-                box.delete(0, "end")
-                box.insert(0, ("%.2f" % val) if kind == "orbit"
-                           else ("%.1f" % val))
+                self._box_set_text(box, kind, text)
+            else:
+                self._box_committed[kind] = text
 
     def _ed_pulse_target(self):
         """The pulsed object the Pulse box edits: the selected
@@ -8136,6 +9074,10 @@ class OrbitalGame:
         try:
             v = float(self.ed_pulse.get())
         except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_pulse, "pulse",
+                               "%g" % tgt["pulse"]["period"])
             return
         new = round(max(1.0, min(30.0, v)), 1)
         pu = tgt["pulse"]
@@ -8145,25 +9087,31 @@ class OrbitalGame:
             if pu["on"] > new:
                 pu["on"] = new   # the on-time never exceeds the cycle
         self.ed_dirty = True
+        # always write the clamped value back (see orbit above)
+        self._box_set_text(self.ed_pulse, "pulse", "%g" % new)
 
     def _ed_sync_pulse_box(self):
         """Show the selected pulse's period in the box (called on
         every editor redraw, like the speed boxes - so it survives
         UI rebuilds). No pulsed object: greyed out and blank; a
-        box the user is typing in is left alone."""
+        box the user is typing in is left alone, unless its
+        recorded key went stale (selection changed - see
+        _ed_sync_speed_boxes)."""
         ed = self.editor
         key = (ed.get("sel"), ed.get("motion_sel")) \
             if ed is not None else None
         tgt = self._ed_pulse_target()
         if tgt is None:
             self.ed_pulse.config(state="normal")
-            if self.root.focus_get() is not self.ed_pulse:
-                self.ed_pulse.delete(0, "end")
+            if self.root.focus_get() is not self.ed_pulse \
+                    or self._ed_box_synced.get("pulse") != key:
+                self._box_set_text(self.ed_pulse, "pulse", "")
             self.ed_pulse.config(state="disabled")
             self._ed_box_synced["pulse"] = key
             return
         self.ed_pulse.config(state="normal")
-        if self.root.focus_get() is self.ed_pulse:
+        if self.root.focus_get() is self.ed_pulse \
+                and self._ed_box_synced.get("pulse") == key:
             return   # don't fight the user's typing
         self._ed_box_synced["pulse"] = key
         val = tgt["pulse"]["period"]
@@ -8172,8 +9120,9 @@ class OrbitalGame:
         except Exception:
             cur = None
         if cur is None or abs(cur - val) > 1e-9:
-            self.ed_pulse.delete(0, "end")
-            self.ed_pulse.insert(0, "%g" % val)
+            self._box_set_text(self.ed_pulse, "pulse", "%g" % val)
+        else:
+            self._box_committed["pulse"] = "%g" % val
 
     def _ed_size_target(self):
         """The selected object the Size box edits: a pad, dock,
@@ -8267,8 +9216,8 @@ class OrbitalGame:
             # the real value back right away instead of leaving the
             # bad text until focus leaves
             self.ed_size.config(state="normal")
-            self.ed_size.delete(0, "end")
-            self.ed_size.insert(0, "%g" % self._ed_size_get(tgt))
+            self._box_set_text(self.ed_size, "size",
+                               "%g" % self._ed_size_get(tgt))
             return
         lo, hi, default = tgt[2], tgt[3], tgt[4]
         new = _clamp_r(v, lo, hi, default)
@@ -8281,26 +9230,39 @@ class OrbitalGame:
         # "correct" the planet and re-round its vertices.
         shown = float("%g" % self._ed_size_get(tgt))
         if new == shown:
+            # no resize, but the box still has to show the clamped
+            # value: typing 100 over a planet already at r=100
+            # must not leave "100" (or "1000") sitting there
+            self._box_set_text(self.ed_size, "size", "%g" % new)
             return
         self.ed_push_undo()
         self._ed_size_set(tgt, new)
         self.ed_dirty = True
+        # write back the true radius, not the typed one: a shaped
+        # planet's bounding radius re-rounds a hair off the typed
+        # value (99.9973 for a typed 100), and the box must show
+        # what the planet really is
+        self._box_set_text(self.ed_size, "size",
+                           "%g" % self._ed_size_get(tgt))
 
     def _ed_sync_size_box(self):
         """Show the selected object's radius in the Size box
         (called on every editor redraw, like the speed boxes).
         No size target: greyed out and blank; a box the user is
-        typing in is left alone."""
+        typing in is left alone, unless its recorded key went
+        stale (selection changed - see _ed_sync_speed_boxes)."""
         tgt = self._ed_size_target()
         if tgt is None:
             self.ed_size.config(state="normal")
-            if self.root.focus_get() is not self.ed_size:
-                self.ed_size.delete(0, "end")
+            if self.root.focus_get() is not self.ed_size \
+                    or self._ed_box_synced.get("size") is not None:
+                self._box_set_text(self.ed_size, "size", "")
             self.ed_size.config(state="disabled")
             self._ed_box_synced["size"] = None
             return
         self.ed_size.config(state="normal")
-        if self.root.focus_get() is self.ed_size:
+        if self.root.focus_get() is self.ed_size \
+                and self._ed_box_synced.get("size") == (tgt[0], tgt[1]):
             return   # don't fight the user's typing
         self._ed_box_synced["size"] = (tgt[0], tgt[1])
         val = self._ed_size_get(tgt)
@@ -8309,8 +9271,9 @@ class OrbitalGame:
         except Exception:
             cur = None
         if cur is None or abs(cur - val) > 1e-9:
-            self.ed_size.delete(0, "end")
-            self.ed_size.insert(0, "%g" % val)
+            self._box_set_text(self.ed_size, "size", "%g" % val)
+        else:
+            self._box_committed["size"] = "%g" % val
 
     def _ed_mass_target(self):
         """The selected planet the Mass box edits, or None: only
@@ -8348,12 +9311,16 @@ class OrbitalGame:
         except Exception:
             v = None
         if v is None or not math.isfinite(v):
-            self.ed_mass.delete(0, "end")
-            self.ed_mass.insert(0, "%.2f" % self._ed_mass_get(idx))
+            self._box_set_text(self.ed_mass, "mass",
+                               "%.2f" % self._ed_mass_get(idx))
             return
         new = round(_clamp_r(v, MASS_MIN, MASS_MAX, MASS_DEFAULT), 2)
         shown = float("%.2f" % self._ed_mass_get(idx))
         if new == shown:
+            # no change, but the box still has to show the clamped
+            # value: typing 11 over a planet already at mass 10.0
+            # must not leave "11" in the box
+            self._box_set_text(self.ed_mass, "mass", "%.2f" % new)
             return
         self.ed_push_undo()
         if new == MASS_DEFAULT:
@@ -8361,24 +9328,27 @@ class OrbitalGame:
         else:
             self.editor["planets"][idx]["mass"] = new
         self.ed_dirty = True
-        self.ed_mass.delete(0, "end")
-        self.ed_mass.insert(0, "%.2f" % new)
+        self._box_set_text(self.ed_mass, "mass", "%.2f" % new)
 
     def _ed_sync_mass_box(self):
         """Show the selected planet's mass in the Mass box
         (called on every editor redraw, like the Size box).
         No planet selected: greyed out and blank; a box the
-        user is typing in is left alone."""
+        user is typing in is left alone, unless its recorded
+        key went stale (selection changed - see
+        _ed_sync_speed_boxes)."""
         idx = self._ed_mass_target()
         if idx is None:
             self.ed_mass.config(state="normal")
-            if self.root.focus_get() is not self.ed_mass:
-                self.ed_mass.delete(0, "end")
+            if self.root.focus_get() is not self.ed_mass \
+                    or self._ed_box_synced.get("mass") is not None:
+                self._box_set_text(self.ed_mass, "mass", "")
             self.ed_mass.config(state="disabled")
             self._ed_box_synced["mass"] = None
             return
         self.ed_mass.config(state="normal")
-        if self.root.focus_get() is self.ed_mass:
+        if self.root.focus_get() is self.ed_mass \
+                and self._ed_box_synced.get("mass") == ("planet", idx):
             return   # don't fight the user's typing
         self._ed_box_synced["mass"] = ("planet", idx)
         val = self._ed_mass_get(idx)
@@ -8387,8 +9357,9 @@ class OrbitalGame:
         except Exception:
             cur = None
         if cur is None or abs(cur - val) > 1e-9:
-            self.ed_mass.delete(0, "end")
-            self.ed_mass.insert(0, "%.2f" % val)
+            self._box_set_text(self.ed_mass, "mass", "%.2f" % val)
+        else:
+            self._box_committed["mass"] = "%.2f" % val
 
     def _rotate_deg(self):
         """The Rotate tool's angle in degrees: the saved setting,
@@ -8411,20 +9382,21 @@ class OrbitalGame:
             v = None
         cur = self._rotate_deg()
         if v is None or not math.isfinite(v):
-            self.ed_rotate_deg.delete(0, "end")
-            self.ed_rotate_deg.insert(0, "%g" % cur)
+            self._box_set_text(self.ed_rotate_deg, "deg", "%g" % cur)
             return
         new = int(max(1, min(180, v)))
         if new != cur:
             self.save["settings"]["rotate_deg"] = new
             self.store_save()
-        self.ed_rotate_deg.delete(0, "end")
-        self.ed_rotate_deg.insert(0, "%g" % new)
+        self._box_set_text(self.ed_rotate_deg, "deg", "%g" % new)
 
     def _ed_sync_rotate_deg_box(self):
         """Show the saved Rotate deg in its box (called on every
         editor redraw, like the other boxes). A box the user is
-        typing in is left alone."""
+        typing in is left alone - the value is committed on
+        Enter, focus-out, or the next canvas click (see ed_press),
+        which is what stops a typed value sitting there after
+        the user moves on."""
         cur = self._rotate_deg()
         if self.root.focus_get() is self.ed_rotate_deg:
             return   # don't fight the user's typing
@@ -8433,8 +9405,136 @@ class OrbitalGame:
         except Exception:
             shown = None
         if shown is None or shown != cur:
-            self.ed_rotate_deg.delete(0, "end")
-            self.ed_rotate_deg.insert(0, "%g" % cur)
+            self._box_set_text(self.ed_rotate_deg, "deg", "%g" % cur)
+        else:
+            self._box_committed["deg"] = "%g" % cur
+
+    def _ed_par_changed(self):
+        """Commit the Par box: clamp into 1..20 and write the
+        clamped value back, or reset to the committed value on
+        bad text (same pattern as the other editor boxes)."""
+        try:
+            v = float(self.ed_par.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_par, "par",
+                               self._box_committed.get("par", "2"))
+            return
+        new = int(max(1, min(20, v)))
+        self._box_set_text(self.ed_par, "par", str(new))
+
+    def _ed_burns_changed(self):
+        """Commit the Burns box: clamp into par..20 (burns never
+        go below par) and write the clamped value back."""
+        try:
+            v = float(self.ed_burns.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_burns, "burns",
+                               self._box_committed.get("burns", "4"))
+            return
+        try:
+            par = int(float(self.ed_par.get()))
+        except Exception:
+            par = 1
+        par = max(1, min(20, par))
+        new = int(max(par, min(20, v)))
+        self._box_set_text(self.ed_burns, "burns", str(new))
+
+    def _ed_time_changed(self):
+        """Commit the Time box: clamp into 10..120 seconds and
+        write the clamped value back, or reset to the committed
+        value on bad text."""
+        try:
+            v = float(self.ed_time.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_time, "time",
+                               self._box_committed.get("time", "25"))
+            return
+        new = max(10.0, min(120.0, v))
+        self._box_set_text(self.ed_time, "time", "%g" % new)
+
+    def _ed_probes_changed(self):
+        """Commit the Probes box: clamp into 1..(pads) and write
+        the clamped value back - typing 5 with 4 pads (or 1 pad)
+        shows 4 (or 1) after the commit, never the typed 5."""
+        try:
+            v = float(self.ed_probes.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_probes, "probes",
+                               self._box_committed.get("probes", "1"))
+            return
+        hi = 1
+        if self.editor is not None:
+            hi = max(1, min(STARTS_MAX, len(self.editor["starts"])))
+        new = int(max(1, min(hi, v)))
+        self._box_set_text(self.ed_probes, "probes", str(new))
+
+    def _ed_probe_par_changed(self):
+        """Commit the Probe par box: clamp into 1..(docks, probes)
+        and write the clamped value back."""
+        try:
+            v = float(self.ed_probe_par.get())
+        except Exception:
+            v = None
+        if v is None or not math.isfinite(v):
+            self._box_set_text(self.ed_probe_par, "probe_par",
+                               self._box_committed.get("probe_par", "1"))
+            return
+        hi = 1
+        if self.editor is not None:
+            try:
+                probes = int(float(self.ed_probes.get()))
+            except Exception:
+                probes = 1
+            hi = max(1, min(DOCKS_MAX, len(self.editor["targets"]),
+                            probes))
+        new = int(max(1, min(hi, v)))
+        self._box_set_text(self.ed_probe_par, "probe_par", str(new))
+
+    def _ed_commit_level_boxes(self):
+        """Commit the level-level editor boxes (Par, Burns, Time,
+        Probes, Probe par) - the same job _ed_commit_speed_boxes
+        does for the selection boxes. Save and Playtest commit
+        first, so a typed value is never silently dropped; a
+        canvas click commits too (see ed_press), so a typed value
+        never sits in the box after the user moves on. Order
+        matters: Burns clamps against Par, Probe par against
+        Probes."""
+        if self.editor is None:
+            return
+        self._ed_par_changed()
+        self._ed_burns_changed()
+        self._ed_time_changed()
+        self._ed_probes_changed()
+        self._ed_probe_par_changed()
+
+    def _ed_commit_all_boxes(self, include_deg=True):
+        """Commit every editor box: the selection boxes and the
+        level boxes, and (unless include_deg is False) the Deg
+        setting. Runs before a canvas click changes the selection
+        (see ed_press), and before Save / Playtest read the boxes
+        - so a typed value is capped and written back instead of
+        sitting in the box after the user moves on. A paste never
+        runs this: it picks a new selection without a click, and
+        committing the old selection's box values to it would
+        resize the pasted item - the stale-key check guards that
+        path. _editor_level passes include_deg=False: Deg is a
+        global setting, not level data, and _editor_level never
+        commits it (F26 4a) - the Deg handler commits it only on
+        real input (Enter / FocusOut / a canvas click). The wheel
+        never runs this either (F28): a wheel turn only re-syncs
+        the boxes, dropping an uncommitted typed value."""
+        self._ed_commit_speed_boxes()
+        self._ed_commit_level_boxes()
+        if include_deg:
+            self._ed_rotate_deg_changed()
 
     # ---------------------------------------------------------------
     # Editor undo / redo (Ctrl+Z / Ctrl+Y): snapshots of the editor
@@ -8665,15 +9765,20 @@ class OrbitalGame:
 
     def ed_press(self, gx, gy, shift=False):
         """One editor click: snapshot first, run the tool, and push
-        the snapshot when the content actually changed. The speed
-        and pulse boxes are synced to the (possibly new) target
-        right away: a click can arm an orbit, add a pulse, or
-        change the selection, and a Save before the next redraw
-        would otherwise commit the boxes' stale creation defaults
-        (a fresh pulse reads as 1 s). The sync respects a box the
-        user is typing in."""
+        the snapshot when the content actually changed. The boxes
+        are committed first, while the selection is still the old
+        one: a typed value caps onto its target (mass 11 becomes
+        10.0) instead of sitting in the box after the click moves
+        on. The speed and pulse boxes are synced to the (possibly
+        new) target right away: a click can arm an orbit, add a
+        pulse, or change the selection, and a Save before the next
+        redraw would otherwise commit the boxes' stale creation
+        defaults (a fresh pulse reads as 1 s). The sync respects
+        a box the user is typing in - unless its recorded key
+        went stale, which is exactly a selection change."""
         if self.editor is None:
             return
+        self._ed_commit_all_boxes()
         before = self._ed_snapshot()
         self._ed_press_inner(gx, gy, shift)
         self._ed_push_if_changed(before)
@@ -10538,11 +11643,16 @@ class OrbitalGame:
 
     def ed_wheel(self, gx, gy, direction, shift=False):
         """One editor wheel turn: same snapshot rule as a press.
-        The boxes are synced to the (possibly new) selection right
-        away, like a click does: the wheel can reselect a planet
-        without a press, and a Save before the next redraw would
-        otherwise commit the boxes' stale values for it. The sync
-        respects a box the user is typing in."""
+        The wheel never commits the boxes (F28): a typed-but-
+        uncommitted value is dropped by the syncs below, which
+        rewrite the box to the target's true value - the planet
+        itself is not resized by the typed value and no undo step
+        is pushed. The syncs run right away, like a click does:
+        the wheel can reselect a planet without a press, and a
+        Save before the next redraw would otherwise commit the
+        boxes' stale values for it. The sync respects a box the
+        user is typing in - unless its recorded key went stale,
+        which is exactly a selection change."""
         if self.editor is None:
             return
         before = self._ed_snapshot()
