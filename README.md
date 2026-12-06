@@ -56,7 +56,7 @@ orbytes and probe colors, your achievements, and your settings.)
   a drag is held. Clicking anywhere that isn't a text box commits the
   value and takes the keyboard out of the box (right- and
   middle-click do the same). Double-clicking re-aims in play; in the
-  editor, double-click still renames a planet.
+  editor, double-click still renames a planet or a barrier.
 - Dock in as few burns as possible: at or under par = 3 stars, one
   over = 2, otherwise 1. Cyan **data cores** are optional pickups.
   Skimming a planet without hitting it scores a **flyby**.
@@ -113,7 +113,16 @@ orbytes and probe colors, your achievements, and your settings.)
 - **Editor** lets you build your own missions: place planets (drag to
   move, mouse wheel to resize), start pad, dock, cores, wormholes, and
   fuel canisters, set par and burns, then playtest or save them —
-  saved levels live in the pager after the campaign. A level can have up to four start pads and four docks — the **Probes** box sets how many launch, **Probe par** how few must dock to finish, and **Mode** whether they fly one at a time or all at once. The **Rotate**
+  saved levels live in the pager after the campaign. With the **Sel**
+  tool, drag an item to move it — one barrier (the whole shape moves
+  as one) or one wormhole mouth at a time (only the mouth you grab
+  moves). Drag from empty space to draw a selection box and grab
+  everything inside it, and **Shift+click** to add or remove single
+  items from the selection; Delete, Copy, Duplicate, and dragging all
+  work on everything selected at once. A level can have up to four
+  start pads and four docks — the **Probes** box sets how many launch,
+  **Probe par** how few must dock to finish, and **Mode** whether they
+  fly one at a time or all at once. The **Rotate**
   tool turns a shaped planet or barrier around its centre (15° per
   click, Shift reverses, mouse wheel also rotates); wormhole pairs
   turn around their midpoint, and moving items turn along their
@@ -159,15 +168,21 @@ orbytes and probe colors, your achievements, and your settings.)
   Shift and click to lay down polygon corners, then release Shift to
   close the shape — a barrier needs 3 corners and a real area, so a
   line makes nothing, and a barrier can't cover the pad or the dock.
-  **Del Bar** cuts barrier away the same way: drag a rectangle over
-  part of a wall to cut it out, or Shift+click a shape — cutting a
-  smaller shape out of the middle of a big one leaves a ring. Click a
-  planet to select it, then press **Rename** (or double-click the
-  planet) to rename it — the name is what the play field shows under
-  the planet, and it travels with the level when you save, playtest,
-  or share it. Rename dialogs always open with their buttons in place. Ctrl+Z undoes the last editor change, Ctrl+Y redoes it.
+  Every barrier gets a name — B1, B2, and so on — shown in the middle
+  of the barrier, in the editor and in flight. **Del Bar** deletes a
+  whole barrier: drag a rectangle over a barrier, or Shift+click a
+  shape, and the whole barrier is gone — it is never cut into pieces.
+  Click a planet or a barrier to select it, then press **Rename** (or
+  double-click it) to rename it — the name shows under a planet and
+  in the middle of a barrier, and it travels with the level when you
+  save, playtest, or share it. Rename dialogs always open with their
+  buttons in place. Ctrl+Z undoes the last editor change, Ctrl+Y redoes it.
   The Orbit and Path tools also work on barriers, cores, and fuel
-  canisters, so walls and pickups can move too. The **Orbit spd** and
+  canisters, so walls and pickups can move too. The **Pulse** tool
+  works on all of them as well — planet, pad, dock, core, fuel,
+  wormhole mouth, or barrier — click one to make it blink on and off.
+  A wormhole mouth on a path shows a dot at each waypoint in the
+  editor, so you can see where the path ends. The **Orbit spd** and
   **Path spd** boxes set the speed of whatever is selected, and the
   **Time** field sets a per-level flight limit (10-120 seconds,
   default 25), like Par and Burns. The **Description** field under the toolbar sets the
@@ -206,8 +221,8 @@ orbytes and probe colors, your achievements, and your settings.)
   scales are remembered between launches.
 - The options row holds the rest: **Orbit paths** draws the orbit
   circles and patrol routes of moving planets on the field; **Labels**
-  shows or hides the planet name tags (the editor always shows its
-  detail tags); **Effects** turns particles and starfield twinkle on
+  shows or hides the planet and barrier name tags (the editor always
+  shows its detail tags); **Effects** turns particles and starfield twinkle on
   or off; **Auto-advance** jumps to the next mission 1.5 seconds
   after you dock; **Pause on unfocus** auto-pauses a flight when the
   window loses focus, so the 25-second clock doesn't eat the run;
