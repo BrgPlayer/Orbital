@@ -952,6 +952,26 @@ def _segments_cross(p1, p2, p3, p4):
         and d1 != 0 and d2 != 0 and d3 != 0 and d4 != 0
 
 
+def _polys_intersect(a, b):
+    """True if polygons a and b overlap at all: a point of either
+    inside the other, or any two edges properly crossing. Used by
+    Del Bar, which removes a whole barrier when the cutter touches
+    it anywhere - a barrier the cutter only grazes is still gone,
+    so there is never a sliver left behind."""
+    for (qx, qy) in a:
+        if point_in_polygon(qx, qy, b):
+            return True
+    for (qx, qy) in b:
+        if point_in_polygon(qx, qy, a):
+            return True
+    for i in range(len(a)):
+        for j in range(len(b)):
+            if _segments_cross(a[i], a[(i + 1) % len(a)],
+                               b[j], b[(j + 1) % len(b)]):
+                return True
+    return False
+
+
 def polygon_is_simple(pts):
     """True if no two non-adjacent edges of the polygon cross
     (a bowtie is not a real shape)."""
@@ -2535,6 +2555,11 @@ EDITOR_HELP_TEXT = (
     "Select tool: click anything to select it (planet, pad, "
     "dock, core, fuel, wormhole, wall), drag it to move it, "
     "click empty space to deselect, Delete removes it. "
+    "Shift+click adds an item to the selection or takes it "
+    "out again, and dragging moves everything selected at "
+    "once. Drag a box on empty space to select everything "
+    "inside it (Shift+drag adds to the selection instead of "
+    "replacing it). "
     "Pad and Dock tools add extra pads and docks (up to 4 "
     "each) - the Probes row below sets how many probes spawn, "
     "how many must dock (probe par), and whether they fly one "
@@ -2576,16 +2601,16 @@ EDITOR_HELP_TEXT = (
     "to lay down polygon corners, then release Shift to "
     "close the shape - a barrier needs 3 corners and a "
     "real area, so a line makes nothing. "
-    "Del Bar tool works the same way but cuts barrier out "
-    "instead: drag a rectangle over part of a wall to cut "
-    "it away, or Shift+click a shape - cutting a smaller "
-    "shape out of the middle of a big one leaves a ring. "
+    "Del Bar tool works the same way but deletes a whole "
+    "barrier instead: drag a rectangle over a wall, or "
+    "Shift+click a shape - any wall it touches is gone, "
+    "never cut in pieces. "
     "Double-click a planet or a barrier to rename it. "
     "Ctrl+Z undoes the last change, Ctrl+Y redoes it. "
     "Copy, Paste and Duplicate (Copy/Paste/Duplicate buttons, or "
-    "Ctrl+C / Ctrl+V / Ctrl+D): copy the selected planet, pad, "
-    "dock, core, fuel, wormhole or wall, then paste a copy a "
-    "little to the side - Duplicate does both in one step. A "
+    "Ctrl+C / Ctrl+V / Ctrl+D): copy the selected items (one or "
+    "many), then paste copies a little to the side - Duplicate "
+    "does both in one step. A "
     "pasted planet gets a fresh name, a pasted core collects in "
     "any order, and each kind stops at its own cap. "
     "Numbered (Probes row): tick it with a core selected and that "
@@ -2643,7 +2668,7 @@ class OrbitalGame:
         self.editor = None
         self._ed_undo = []           # editor snapshots for Ctrl+Z
         self._ed_redo = []           # editor snapshots for Ctrl+Y
-        self._ed_clipboard = None    # editor clipboard: (kind, item)
+        self._ed_clipboard = None    # editor clipboard: [(kind, item)]
                                      # for Copy / Paste / Duplicate
         self._ed_box_synced = {}     # box name -> selection key the
                                      # box was last synced for, so a
@@ -5111,13 +5136,13 @@ class OrbitalGame:
         ed = self.editor
         for i, p in enumerate(ed["planets"]):
             if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
-                ed["sel"] = ("planet", i)
+                ed["sel"] = [("planet", i)]
                 ed["drag"] = None
                 self.rename_planet()
                 return
         for i, b in enumerate(ed["barriers"]):
             if point_in_polygon(gx, gy, _barrier_poly(b)):
-                ed["sel"] = ("barrier", i)
+                ed["sel"] = [("barrier", i)]
                 ed["drag"] = None
                 ed["drag_x"] = None
                 ed["drag_y"] = None
@@ -7024,9 +7049,10 @@ class OrbitalGame:
                          for w in level_wormholes(lv)],
             "barriers": [_barrier_copy(b) for b in level_barriers(lv)],
             "core_order": bool(lv.get("core_order", False)),
-            "drag": None, "sel": None, "worm_next": None,
+            "drag": None, "sel": [], "worm_next": None,
             "drag_x": None, "drag_y": None,
             "drag_mouth": None,
+            "marquee": None, "marquee_add": False,
             "_drag_undo_pushed": False,
             "orbit_next": None, "path_next": None,
             "orbit_mover": None, "path_mover": None,
@@ -8653,12 +8679,15 @@ class OrbitalGame:
         """Rename the selected planet or barrier (editor). The label
         is what the play field shows under a planet, or at a
         barrier's center, and it travels with the level through
-        save / playtest / share."""
+        save / playtest / share. Only one item may be selected:
+        with several selected, the Rename button stays disabled
+        and this does nothing."""
         ed = self.editor
-        if ed is None or ed["sel"] is None \
-                or ed["sel"][0] not in ("planet", "barrier"):
+        if ed is None or len(ed.get("sel") or []) != 1:
             return
-        kind, idx = ed["sel"]
+        kind, idx = ed["sel"][0]
+        if kind not in ("planet", "barrier"):
+            return
         lst = ed["planets"] if kind == "planet" else ed["barriers"]
         if idx >= len(lst):
             return
@@ -8740,7 +8769,7 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return
-        sel = ed["sel"]
+        sel = self._ed_primary_sel()
         if sel is None or sel[0] != "core" \
                 or sel[1] >= len(ed["cores"]):
             return
@@ -8814,7 +8843,7 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return
-        sel = ed["sel"]
+        sel = self._ed_primary_sel()
         is_core = sel is not None and sel[0] == "core" \
             and sel[1] < len(ed["cores"])
         if is_core:
@@ -9092,7 +9121,7 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return None
-        sel = ed.get("sel")
+        sel = self._ed_primary_sel()
         if sel is not None:
             kind, idx = sel
             if kind == "planet":
@@ -9144,7 +9173,7 @@ class OrbitalGame:
             return
         ed = self.editor
         if self._ed_box_stale(
-                "pulse", (ed.get("sel"), ed.get("motion_sel"))):
+                "pulse", (tuple(ed.get("sel") or []), ed.get("motion_sel"))):
             self._ed_sync_pulse_box()
             return
         try:
@@ -9174,7 +9203,7 @@ class OrbitalGame:
         recorded key went stale (selection changed - see
         _ed_sync_speed_boxes)."""
         ed = self.editor
-        key = (ed.get("sel"), ed.get("motion_sel")) \
+        key = (tuple(ed.get("sel") or []), ed.get("motion_sel")) \
             if ed is not None else None
         tgt = self._ed_pulse_target()
         if tgt is None:
@@ -9208,7 +9237,7 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return None
-        sel = ed.get("sel")
+        sel = self._ed_primary_sel()
         if sel is None:
             return None
         kind, idx = sel
@@ -9357,7 +9386,7 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return None
-        sel = ed.get("sel")
+        sel = self._ed_primary_sel()
         if sel is None or sel[0] != "planet":
             return None
         idx = sel[1]
@@ -9631,9 +9660,11 @@ class OrbitalGame:
             ed[k] = copy.deepcopy(v)
         # transient UI state never survives an undo: the selection
         # may point at a planet the undone change removed
-        ed["sel"] = None
+        ed["sel"] = []
         ed["motion_sel"] = None
         ed["drag"] = None
+        ed["marquee"] = None
+        ed["marquee_add"] = False
         for key in ("worm_next", "orbit_next", "path_next",
                     "_drag_undo_pushed", "drag_x", "drag_y",
                     "drag_mouth",
@@ -9773,7 +9804,7 @@ class OrbitalGame:
                     entry["rotation"] = angle
                 else:
                     lst[i] = {"x": ex, "y": ey, "rotation": angle}
-                ed["sel"] = (key, i)
+                ed["sel"] = [(key, i)]
                 self.ed_dirty = True
                 return True
         for i, pl in enumerate(ed["planets"]):
@@ -9782,7 +9813,7 @@ class OrbitalGame:
             pts = shape_abs_points(pl["x"], pl["y"], pl["shape"])
             if point_in_polygon(gx, gy, pts):
                 pl["shape"] = rotate_poly(pl["shape"], 0, 0, deg)
-                ed["sel"] = ("planet", i)
+                ed["sel"] = [("planet", i)]
                 self.ed_dirty = True
                 return True
         for bi, poly in enumerate(ed["barriers"]):
@@ -9794,7 +9825,7 @@ class OrbitalGame:
                     poly["poly"] = new_pts
                 else:
                     ed["barriers"][bi] = new_pts
-                ed["sel"] = ("barrier", bi)
+                ed["sel"] = [("barrier", bi)]
                 self.ed_dirty = True
                 return True
         for wi, w in enumerate(ed["wormholes"]):
@@ -9803,7 +9834,7 @@ class OrbitalGame:
             if math.hypot(gx - ax, gy - ay) <= wr or \
                     math.hypot(gx - bx, gy - by) <= wr:
                 self._ed_rotate_wormhole(ed, wi, deg)
-                ed["sel"] = ("wormhole", wi)
+                ed["sel"] = [("wormhole", wi)]
                 self.ed_dirty = True
                 return True
         for key, lst in (("start", ed["starts"]),
@@ -9816,7 +9847,7 @@ class OrbitalGame:
                     continue
                 if "orbit" in mv or "path" in mv:
                     self._ed_rotate_mover(mv, deg)
-                    ed["sel"] = (key, i)
+                    ed["sel"] = [(key, i)]
                     self.ed_dirty = True
                     return True
                 hint = "still"
@@ -9827,7 +9858,7 @@ class OrbitalGame:
                 continue
             if "orbit" in pl or "path" in pl:
                 self._ed_rotate_mover(pl, deg)
-                ed["sel"] = ("planet", i)
+                ed["sel"] = [("planet", i)]
                 self.ed_dirty = True
                 return True
             hint = "planet"
@@ -9874,86 +9905,68 @@ class OrbitalGame:
         gy = max(10.0, min(HEIGHT - 10.0, gy))
         if tool == "select":
             # Select: click an object to select it (and drag it),
-            # click empty space to deselect. Pads, docks, cores,
-            # fuel, wormholes and barriers can be selected, not just
-            # planets - and a selected object can be deleted with
-            # the Delete key.
-            for i, p in enumerate(ed["planets"]):
-                if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
-                    ed["sel"] = ("planet", i)
-                    ed["motion_sel"] = ("planet", i)
-                    ed["drag"] = ("planet", i)
+            # Shift+click toggles it in and out of the selection,
+            # press on empty canvas and drag to box-select. Pads,
+            # docks, cores, fuel, wormholes and barriers can be
+            # selected, not just planets - and selected objects can
+            # be deleted with the Delete key.
+            hit = self._ed_hit_test(gx, gy)
+            if hit is not None:
+                kind, idx, mouth = hit
+                if shift:
+                    # Shift+click toggles the item in/out of the
+                    # selection and never starts a drag
+                    if (kind, idx) in ed["sel"]:
+                        ed["sel"] = [s for s in ed["sel"]
+                                     if s != (kind, idx)]
+                        if ed.get("motion_sel") == \
+                                self._ed_motion_sel_for(kind, idx,
+                                                        mouth):
+                            prim = self._ed_primary_sel()
+                            ed["motion_sel"] = (
+                                self._ed_motion_sel_for(*prim)
+                                if prim is not None else None)
+                    else:
+                        ed["sel"] = ed["sel"] + [(kind, idx)]
+                        ed["motion_sel"] = self._ed_motion_sel_for(
+                            kind, idx, mouth)
+                    ed["drag"] = None
                     self.ed_dirty = True
                     return
-            for si, st in enumerate(ed["starts"]):
-                sx, sy = mover_xy(st)
-                if math.hypot(gx - sx, gy - sy) <= max(16, pad_r(st) + 4):
-                    ed["sel"] = ("start", si)
-                    ed["motion_sel"] = ("mover", ("start", si))
-                    ed["drag"] = ("start", si)
-                    self.ed_dirty = True
-                    return
-            for ti, tg in enumerate(ed["targets"]):
-                tx, ty = mover_xy(tg)
-                if math.hypot(gx - tx, gy - ty) <= dock_r(tg) + 4:
-                    ed["sel"] = ("target", ti)
-                    ed["motion_sel"] = ("mover", ("target", ti))
-                    ed["drag"] = ("target", ti)
-                    self.ed_dirty = True
-                    return
-            for i, cr in enumerate(ed["cores"]):
-                cx, cy = mover_xy(cr)
-                if math.hypot(gx - cx, gy - cy) <= max(14, core_r(cr)):
-                    ed["sel"] = ("core", i)
-                    ed["motion_sel"] = ("core", i)
-                    ed["drag"] = ("core", i)
-                    self.ed_dirty = True
-                    return
-            for i, fu in enumerate(ed["fuel"]):
-                fx, fy = mover_xy(fu)
-                if math.hypot(gx - fx, gy - fy) <= max(14, fuel_r(fu)):
-                    ed["sel"] = ("fuel", i)
-                    ed["motion_sel"] = ("fuel", i)
-                    ed["drag"] = ("fuel", i)
-                    self.ed_dirty = True
-                    return
-            for i, w in enumerate(ed["wormholes"]):
-                ax, ay, bx, by = _wormhole_base(w)
-                mouth = None
-                if math.hypot(gx - ax, gy - ay) <= max(20, wormhole_r(w) + 3):
-                    mouth = "a"
-                elif math.hypot(gx - bx, gy - by) <= max(20, wormhole_r(w) + 3):
-                    mouth = "b"
-                if mouth is not None:
-                    ed["sel"] = ("wormhole", i)
-                    ed["motion_sel"] = ("wormhole", (i, mouth))
+                # plain press on an item: pressing one already
+                # selected keeps the whole selection (so a drag
+                # moves all of it); pressing a new one replaces it
+                if (kind, idx) not in ed["sel"]:
+                    ed["sel"] = [(kind, idx)]
+                ed["motion_sel"] = self._ed_motion_sel_for(
+                    kind, idx, mouth)
+                ed["drag"] = (kind, idx)
+                if kind == "wormhole":
                     # Sel-drag moves ONLY the grabbed mouth: the
                     # other mouth stays exactly where it is, with
                     # its own orbit/path untouched. The anchor is
                     # the press point; each drag event shifts by
                     # the pointer's move since the last one, so
                     # the mouth never jumps under the cursor.
-                    ed["drag"] = ("wormhole", i)
                     ed["drag_mouth"] = mouth
-                    ed["drag_x"] = round(gx)
-                    ed["drag_y"] = round(gy)
-                    self.ed_dirty = True
-                    return
-            for i, b in enumerate(ed["barriers"]):
-                if point_in_polygon(gx, gy, _barrier_poly(b)):
-                    ed["sel"] = ("barrier", i)
-                    ed["motion_sel"] = ("barrier", i)
-                    # Sel-drag moves the whole polygon as one unit:
-                    # every point shifts by the drag delta, and a
-                    # moving barrier's orbit/path shifts with it.
-                    ed["drag"] = ("barrier", i)
-                    ed["drag_x"] = round(gx)
-                    ed["drag_y"] = round(gy)
-                    self.ed_dirty = True
-                    return
-            # empty space: deselect
-            ed["sel"] = None
-            ed["motion_sel"] = None
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
+                self.ed_dirty = True
+                return
+            # empty canvas: start a marquee - the box is drawn
+            # while dragging and the selection is settled on
+            # release (a press-release with almost no movement is
+            # a click, not a box). Shift+drag adds to the
+            # selection instead of replacing it.
+            ed["marquee"] = [round(gx), round(gy), round(gx), round(gy)]
+            ed["marquee_add"] = bool(shift)
+            if not shift:
+                # a plain press on empty canvas drops the old
+                # selection at once, as a click always did - the
+                # box then builds the new one from scratch, while
+                # Shift+drag keeps the old selection to add to
+                ed["sel"] = []
+                ed["motion_sel"] = None
             ed["drag"] = None
             self.ed_dirty = True
             return
@@ -9977,12 +9990,12 @@ class OrbitalGame:
                             del p["repel"]
                         else:
                             p["repel"] = True
-                        ed["sel"] = ("planet", i)
+                        ed["sel"] = [("planet", i)]
                         ed["motion_sel"] = ("planet", i)
                         self.ed_dirty = True
                         return
                     ed["drag"] = ("planet", i)
-                    ed["sel"] = ("planet", i)
+                    ed["sel"] = [("planet", i)]
                     ed["motion_sel"] = ("planet", i)
                     self.ed_dirty = True
                     return
@@ -9992,7 +10005,7 @@ class OrbitalGame:
                     {"x": round(gx), "y": round(gy), "r": 26,
                      "color": PLANET_COLORS[n % len(PLANET_COLORS)],
                      "label": f"P{n + 1}"})
-                ed["sel"] = ("planet", n)
+                ed["sel"] = [("planet", n)]
                 ed["motion_sel"] = ("planet", n)
         elif tool == "start":
             if len(ed["starts"]) >= STARTS_MAX:
@@ -10001,7 +10014,7 @@ class OrbitalGame:
                                                            0.0)) \
                     and not _ed_on_planet(ed, gx, gy):
                 ed["starts"].append({"x": round(gx), "y": round(gy)})
-                ed["sel"] = ("start", len(ed["starts"]) - 1)
+                ed["sel"] = [("start", len(ed["starts"]) - 1)]
                 ed["motion_sel"] = ("mover", ("start",
                                               len(ed["starts"]) - 1))
         elif tool == "target":
@@ -10011,7 +10024,7 @@ class OrbitalGame:
                                                            0.0)) \
                     and not _ed_on_planet(ed, gx, gy):
                 ed["targets"].append({"x": round(gx), "y": round(gy)})
-                ed["sel"] = ("target", len(ed["targets"]) - 1)
+                ed["sel"] = [("target", len(ed["targets"]) - 1)]
                 ed["motion_sel"] = ("mover", ("target",
                                               len(ed["targets"]) - 1))
         elif tool == "core":
@@ -10092,7 +10105,7 @@ class OrbitalGame:
                                                   p["x"] - gx), 4)}
                     p.pop("path", None)   # one motion type per planet
                     ed["orbit_next"] = None
-                    ed["sel"] = ("planet", i)
+                    ed["sel"] = [("planet", i)]
                     ed["motion_sel"] = ("planet", i)
             elif ed["orbit_mover"] is not None:
                 # a pad/dock is armed: click its center point, or
@@ -10287,7 +10300,7 @@ class OrbitalGame:
                     kind, idx = hit
                     if kind == "planet":
                         p = ed["planets"][idx]
-                        ed["sel"] = ("planet", idx)
+                        ed["sel"] = [("planet", idx)]
                         if "orbit" in p:
                             del p["orbit"]       # click again: stop it
                             if ed.get("motion_sel") == ("planet", idx):
@@ -10516,7 +10529,7 @@ class OrbitalGame:
                     if "path" in p and len(p["path"]["pts"]) < 2:
                         del p["path"]
                     ed["path_next"] = None
-                    ed["sel"] = ("planet", i)
+                    ed["sel"] = [("planet", i)]
                     self.ed_dirty = True
                     return
                 if hit is None:
@@ -10561,7 +10574,7 @@ class OrbitalGame:
                 ed["path_mover"] = None
             if hit is not None:
                 p = ed["planets"][hit]
-                ed["sel"] = ("planet", hit)
+                ed["sel"] = [("planet", hit)]
                 if shift and "path" in p:
                     # Shift+click a pathed planet: toggle LOOP - the
                     # planet rides its route in a circle, back to the
@@ -10695,7 +10708,7 @@ class OrbitalGame:
             # (2 s on, 2 s off by default); click it again to stop it
             for i, p in enumerate(ed["planets"]):
                 if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
-                    ed["sel"] = ("planet", i)
+                    ed["sel"] = [("planet", i)]
                     if p.get("pulse"):
                         del p["pulse"]
                     else:
@@ -10711,7 +10724,7 @@ class OrbitalGame:
                 for mi, mv in enumerate(lst):
                     mx, my = mover_xy(mv)
                     if math.hypot(gx - mx, gy - my) <= rad:
-                        ed["sel"] = (key, mi)
+                        ed["sel"] = [(key, mi)]
                         ed["motion_sel"] = ("mover", (key, mi))
                         if mv.get("pulse"):
                             del mv["pulse"]
@@ -10728,7 +10741,7 @@ class OrbitalGame:
                 for i, entry in enumerate(lst):
                     ex, ey = _pickup_pos(entry, 0.0)
                     if math.hypot(gx - ex, gy - ey) <= 14:
-                        ed["sel"] = (key, i)
+                        ed["sel"] = [(key, i)]
                         ed["motion_sel"] = (key, i)
                         if isinstance(entry, dict) and entry.get("pulse"):
                             del entry["pulse"]
@@ -10755,7 +10768,7 @@ class OrbitalGame:
                     mouth = "b"
                 if mouth is None:
                     continue
-                ed["sel"] = ("wormhole", i)
+                ed["sel"] = [("wormhole", i)]
                 ed["motion_sel"] = ("wormhole", (i, mouth))
                 if not isinstance(w, dict):
                     w = {"a": {"x": ax, "y": ay},
@@ -10786,7 +10799,7 @@ class OrbitalGame:
             # nothing else moves it or names it
             for i, b in enumerate(ed["barriers"]):
                 if point_in_polygon(gx, gy, _barrier_poly(b)):
-                    ed["sel"] = ("barrier", i)
+                    ed["sel"] = [("barrier", i)]
                     ed["motion_sel"] = ("barrier", i)
                     if isinstance(b, dict) and b.get("pulse"):
                         del b["pulse"]
@@ -10842,7 +10855,7 @@ class OrbitalGame:
             for i, p in enumerate(ed["planets"]):
                 if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
                     del ed["planets"][i]
-                    ed["sel"] = None
+                    ed["sel"] = []
                     ed["motion_sel"] = None   # indices just shifted
                     ed["orbit_next"] = None   # indices just shifted
                     ed["path_next"] = None
@@ -10856,7 +10869,7 @@ class OrbitalGame:
                             "add another pad first to delete this one.")
                         return
                     del ed["starts"][i]
-                    ed["sel"] = None
+                    ed["sel"] = []
                     ed["motion_sel"] = None
                     ed["drag"] = None
                     self.ed_dirty = True
@@ -10869,7 +10882,7 @@ class OrbitalGame:
                             "add another dock first to delete this one.")
                         return
                     del ed["targets"][i]
-                    ed["sel"] = None
+                    ed["sel"] = []
                     ed["motion_sel"] = None
                     ed["drag"] = None
                     self.ed_dirty = True
@@ -10878,7 +10891,7 @@ class OrbitalGame:
                 cx, cy = mover_xy(cr)
                 if math.hypot(gx - cx, gy - cy) <= 14:
                     del ed["cores"][i]
-                    ed["sel"] = None
+                    ed["sel"] = []
                     ed["motion_sel"] = None   # indices just shifted
                     self.ed_dirty = True
                     return
@@ -10886,7 +10899,7 @@ class OrbitalGame:
                 fx, fy = mover_xy(fu)
                 if math.hypot(gx - fx, gy - fy) <= 14:
                     del ed["fuel"][i]
-                    ed["sel"] = None
+                    ed["sel"] = []
                     ed["motion_sel"] = None   # indices just shifted
                     self.ed_dirty = True
                     return
@@ -10895,7 +10908,7 @@ class OrbitalGame:
                 if math.hypot(gx - ax, gy - ay) <= 20 or \
                         math.hypot(gx - bx, gy - by) <= 20:
                     del ed["wormholes"][i]
-                    ed["sel"] = None
+                    ed["sel"] = []
                     ed["motion_sel"] = None
                     self.ed_dirty = True
                     return
@@ -10940,7 +10953,7 @@ class OrbitalGame:
             {"x": round(cx), "y": round(cy), "r": round(min(r, 100.0)),
              "color": PLANET_COLORS[n % len(PLANET_COLORS)],
              "label": f"S{n + 1}", "shape": offsets})
-        ed["sel"] = ("planet", n)
+        ed["sel"] = [("planet", n)]
         self.ed_dirty = True
 
     def _ed_finish_barrier_poly(self, erase):
@@ -10961,7 +10974,13 @@ class OrbitalGame:
         if not polygon_is_simple(pts):
             return   # a bowtie is not a real shape
         if erase:
-            ed["barriers"] = erase_from_barriers(ed["barriers"], pts)
+            # Del Bar removes a whole barrier: any wall the shape
+            # touches anywhere is gone entirely, never cut into
+            # pieces (erase_from_barriers still exists for the
+            # polygon math, but Del Bar never splits a wall)
+            ed["barriers"] = [b for b in ed["barriers"]
+                             if not _polys_intersect(_barrier_poly(b),
+                                                    pts)]
         else:
             if len(ed["barriers"]) >= BARRIER_MAX:
                 return
@@ -10995,8 +11014,13 @@ class OrbitalGame:
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
         if erase:
-            ed["barriers"] = erase_from_barriers(ed["barriers"],
-                                                 (x0, y0, x1, y1))
+            # Del Bar removes a whole barrier: any wall the
+            # rectangle touches anywhere is gone entirely, never
+            # cut into pieces
+            rect = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+            ed["barriers"] = [b for b in ed["barriers"]
+                             if not _polys_intersect(_barrier_poly(b),
+                                                    rect)]
         else:
             if len(ed["barriers"]) >= BARRIER_MAX:
                 return
@@ -11076,9 +11100,11 @@ class OrbitalGame:
             return
         elif cur != prev:
             self._ed_prev_tool = cur
-            ed["sel"] = None
+            ed["sel"] = []
             ed["motion_sel"] = None
             ed["drag"] = None
+            ed["marquee"] = None
+            ed["marquee_add"] = False
         else:
             # Same tool written again - e.g. clicking the
             # already-active toolbar button: Tk's radiobutton
@@ -11127,6 +11153,14 @@ class OrbitalGame:
                                     round(max(10.0, min(HEIGHT - 10.0, gy)))]
             self.ed_dirty = True
             return
+        if ed.get("marquee") is not None:
+            # a marquee drag only moves the rubber-band corner;
+            # the selection is settled on release, and a marquee
+            # is never an undo step
+            ed["marquee"][2] = round(max(10.0, min(WIDTH - 10.0, gx)))
+            ed["marquee"][3] = round(max(10.0, min(HEIGHT - 10.0, gy)))
+            self.ed_dirty = True
+            return
         if ed["drag"] is None:
             return
         if not ed.get("_drag_undo_pushed"):
@@ -11138,6 +11172,22 @@ class OrbitalGame:
         kind, didx = ed["drag"]
         gx = max(30.0, min(WIDTH - 30.0, gx))
         gy = max(30.0, min(HEIGHT - 30.0, gy))
+        if len(ed.get("sel") or []) > 1:
+            # a multi-selection drag shifts every selected item by
+            # the pointer's move since the last drag event, one
+            # undo step for the whole drag (pushed above)
+            if ed.get("drag_x") is None:
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
+                return
+            dx = round(gx) - ed["drag_x"]
+            dy = round(gy) - ed["drag_y"]
+            if dx or dy:
+                self._ed_shift_selection(dx, dy, (kind, didx))
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
+            self.ed_dirty = True
+            return
         if kind == "planet":
             p = ed["planets"][didx]
             if "path" in p:
@@ -11274,6 +11324,65 @@ class OrbitalGame:
             return  # unknown drag kind: nothing to move
         self.ed_dirty = True
 
+    def _ed_shift_selection(self, dx, dy, grabbed):
+        """Shift every selected item by (dx, dy) for a
+        multi-selection drag. The wormhole under the pointer
+        follows the single-mouth rule (only its grabbed mouth
+        moves); every other selected wormhole moves as a whole
+        pair; barriers move whole, planets / pads / docks / cores
+        / fuel shift with their orbit or path. A pad or dock whose
+        new spot would sit inside a barrier or on a planet stays
+        put, like a single drag refusing that spot - the rest
+        still move."""
+        ed = self.editor
+        lists = {"planet": ed["planets"], "start": ed["starts"],
+                 "target": ed["targets"], "core": ed["cores"],
+                 "fuel": ed["fuel"], "wormhole": ed["wormholes"],
+                 "barrier": ed["barriers"]}
+        for kind, idx in list(ed.get("sel") or []):
+            lst = lists.get(kind)
+            if lst is None or idx >= len(lst):
+                continue
+            item = lst[idx]
+            if kind == "wormhole" and (kind, idx) == grabbed:
+                mouth = ed.get("drag_mouth")
+                if mouth not in ("a", "b"):
+                    continue
+                if not isinstance(item, dict):
+                    ax, ay, bx, by = _wormhole_base(item)
+                    item = {"a": {"x": ax, "y": ay},
+                            "b": {"x": bx, "y": by}}
+                    lst[idx] = item
+                mv = item[mouth]
+                if not isinstance(mv, dict):
+                    ax, ay, bx, by = _wormhole_base(item)
+                    mv = {"x": ax if mouth == "a" else bx,
+                          "y": ay if mouth == "a" else by}
+                    item[mouth] = mv
+                self._ed_offset_mover(mv, dx, dy)
+                self._ed_clamp_mover_to_field(mv)
+            elif kind == "wormhole":
+                # any other selected wormhole moves as a whole
+                # pair, both mouths by the same delta
+                self._ed_shift_item(kind, item, dx, dy)
+                self._ed_clamp_item_to_field(kind, item)
+            elif kind in ("start", "target"):
+                x, y = mover_xy(item)
+                nx, ny = round(x) + dx, round(y) + dy
+                if point_in_barriers(nx, ny,
+                                     barriers_at(ed["barriers"], 0.0)) \
+                        or _ed_on_planet(ed, nx, ny):
+                    continue
+                self._ed_shift_item(kind, item, dx, dy)
+            elif kind == "planet":
+                self._ed_shift_item(kind, item, dx, dy)
+                self._ed_clamp_item_to_field(kind, item)
+            elif kind in ("core", "fuel"):
+                self._ed_shift_item(kind, item, dx, dy)
+            elif kind == "barrier":
+                self._ed_shift_item(kind, item, dx, dy)
+                self._ed_clamp_item_to_field(kind, item)
+
     def ed_release(self, _x, _y):
         if self.editor is None:
             return
@@ -11282,6 +11391,48 @@ class OrbitalGame:
         self.editor["drag_y"] = None
         self.editor["drag_mouth"] = None
         self.editor["_drag_undo_pushed"] = False
+        if self.editor.get("marquee") is not None:
+            # settle the marquee: a press-release with almost no
+            # movement is a click (plain click on empty canvas
+            # deselects, Shift+click on empty changes nothing);
+            # a real box replaces the selection, or adds to it
+            # when Shift was held. Selecting is never an undo step.
+            x0, y0, x1, y1 = self.editor["marquee"]
+            add = bool(self.editor.get("marquee_add"))
+            self.editor["marquee"] = None
+            self.editor["marquee_add"] = False
+            if max(abs(x1 - x0), abs(y1 - y0)) < 4:
+                if not add:
+                    self.editor["sel"] = []
+                    self.editor["motion_sel"] = None
+            else:
+                bx0, by0 = min(x0, x1), min(y0, y1)
+                bx1, by1 = max(x0, x1), max(y0, y1)
+                picked = self._ed_marquee_pick(bx0, by0, bx1, by1)
+                if add:
+                    cur = list(self.editor["sel"])
+                    for s in picked:
+                        if s not in cur:
+                            cur.append(s)
+                    self.editor["sel"] = cur
+                else:
+                    self.editor["sel"] = picked
+                prim = self._ed_primary_sel()
+                if prim is not None and prim[0] == "wormhole" \
+                        and prim[1] < len(self.editor["wormholes"]):
+                    # the motion target is the mouth that is
+                    # actually inside the box, not always "a"
+                    ax, ay, bx, by = _wormhole_base(
+                        self.editor["wormholes"][prim[1]])
+                    mouth = "a" if bx0 <= ax <= bx1 \
+                        and by0 <= ay <= by1 else "b"
+                    self.editor["motion_sel"] = ("wormhole",
+                                                 (prim[1], mouth))
+                else:
+                    self.editor["motion_sel"] = (
+                        self._ed_motion_sel_for(*prim)
+                        if prim is not None else None)
+            self.ed_dirty = True
         if self.editor["barrier_rect"] is not None:
             before = self._ed_snapshot()
             self._ed_finish_barrier_rect(erase=False)
@@ -11292,20 +11443,26 @@ class OrbitalGame:
             self._ed_push_if_changed(before)
 
     def ed_delete_selection(self):
-        """Delete the selected object (Delete / Backspace in the
-        editor). The last pad and the last dock cannot be deleted -
-        a level needs one of each."""
+        """Delete every selected object (Delete / Backspace in the
+        editor), one undo step. The last pad and the last dock
+        cannot be deleted - a level needs one of each - so a
+        delete that would leave zero pads or zero docks is refused
+        whole, with the usual message."""
         if self.mode != "editor":
             return
         ed = self.editor
-        if ed is None or ed["sel"] is None:
+        if ed is None:
             return
-        kind, idx = ed["sel"]
-        if kind == "start" and len(ed["starts"]) <= 1:
+        sels = self._ed_selections()
+        if not sels:
+            return
+        n_start = sum(1 for k, _i, _it in sels if k == "start")
+        n_target = sum(1 for k, _i, _it in sels if k == "target")
+        if n_start and len(ed["starts"]) - n_start < 1:
             self.message = "A level needs a start pad - " \
                 "add another pad first to delete this one."
             return
-        if kind == "target" and len(ed["targets"]) <= 1:
+        if n_target and len(ed["targets"]) - n_target < 1:
             self.message = "A level needs a dock - " \
                 "add another dock first to delete this one."
             return
@@ -11313,14 +11470,19 @@ class OrbitalGame:
                  "target": ed["targets"], "core": ed["cores"],
                  "fuel": ed["fuel"], "wormhole": ed["wormholes"],
                  "barrier": ed["barriers"]}
-        lst = lists.get(kind)
-        if lst is None or idx >= len(lst):
-            return   # stale selection: nothing to delete,
-                     # and no undo step for deleting nothing
         self.ed_push_undo()
-        del lst[idx]
+        by_kind = {}
+        for kind, idx, _it in sels:
+            by_kind.setdefault(kind, []).append(idx)
+        for kind, idxs in by_kind.items():
+            lst = lists[kind]
+            # delete high indices first so the low ones keep
+            # their meaning
+            for idx in sorted(idxs, reverse=True):
+                if idx < len(lst):
+                    del lst[idx]
         # indices just shifted: drop the selection and motion target
-        ed["sel"] = None
+        ed["sel"] = []
         ed["motion_sel"] = None
         ed["drag"] = None
         self.ed_dirty = True
@@ -11335,21 +11497,127 @@ class OrbitalGame:
     _ED_CLIP_DX = 24
     _ED_CLIP_DY = 24
 
-    def _ed_selected(self):
-        """The current selection as (kind, index, item), or None
-        when nothing is selected or the selection is stale."""
+    def _ed_primary_sel(self):
+        """The primary selection (first in the list) as (kind,
+        index), or None when nothing is selected. The boxes, the
+        numbered-core toggle and the rename dialog all work on the
+        primary selection; the rest of the selection only matters
+        for delete / copy / paste / drag."""
         ed = self.editor
-        if ed is None or ed.get("sel") is None:
+        if ed is None:
             return None
-        kind, idx = ed["sel"]
+        sel = ed.get("sel") or []
+        return sel[0] if sel else None
+
+    def _ed_selections(self):
+        """All current selections as [(kind, index, item)], skipping
+        stale ones, in selection order (the press / marquee order
+        they were picked in)."""
+        ed = self.editor
+        if ed is None:
+            return []
         lists = {"planet": ed["planets"], "start": ed["starts"],
                  "target": ed["targets"], "core": ed["cores"],
                  "fuel": ed["fuel"], "wormhole": ed["wormholes"],
                  "barrier": ed["barriers"]}
-        lst = lists.get(kind)
-        if lst is None or idx >= len(lst):
-            return None
-        return (kind, idx, lst[idx])
+        out = []
+        for kind, idx in (ed.get("sel") or []):
+            lst = lists.get(kind)
+            if lst is None or idx >= len(lst):
+                continue
+            out.append((kind, idx, lst[idx]))
+        return out
+
+    def _ed_selected(self):
+        """The primary selection as (kind, index, item), or None
+        when nothing is selected or the selection is stale."""
+        sels = self._ed_selections()
+        return sels[0] if sels else None
+
+    @staticmethod
+    def _ed_motion_sel_for(kind, idx, mouth=None):
+        """The motion_sel value for an item: the thing the speed
+        boxes edit when this item is the one just picked."""
+        if kind == "planet":
+            return ("planet", idx)
+        if kind in ("start", "target"):
+            return ("mover", (kind, idx))
+        if kind == "wormhole":
+            return ("wormhole", (idx, mouth if mouth in ("a", "b")
+                                 else "a"))
+        return (kind, idx)
+
+    def _ed_hit_test(self, gx, gy):
+        """The editor item under (gx, gy) as (kind, index, mouth),
+        or None on empty canvas. Same order and radii as the old
+        Select branch: planets, pads, docks, cores, fuel,
+        wormholes (mouth is \"a\" / \"b\"), barriers."""
+        ed = self.editor
+        for i, p in enumerate(ed["planets"]):
+            if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
+                return ("planet", i, None)
+        for si, st in enumerate(ed["starts"]):
+            sx, sy = mover_xy(st)
+            if math.hypot(gx - sx, gy - sy) <= max(16, pad_r(st) + 4):
+                return ("start", si, None)
+        for ti, tg in enumerate(ed["targets"]):
+            tx, ty = mover_xy(tg)
+            if math.hypot(gx - tx, gy - ty) <= dock_r(tg) + 4:
+                return ("target", ti, None)
+        for i, cr in enumerate(ed["cores"]):
+            cx, cy = mover_xy(cr)
+            if math.hypot(gx - cx, gy - cy) <= max(14, core_r(cr)):
+                return ("core", i, None)
+        for i, fu in enumerate(ed["fuel"]):
+            fx, fy = mover_xy(fu)
+            if math.hypot(gx - fx, gy - fy) <= max(14, fuel_r(fu)):
+                return ("fuel", i, None)
+        for i, w in enumerate(ed["wormholes"]):
+            ax, ay, bx, by = _wormhole_base(w)
+            if math.hypot(gx - ax, gy - ay) <= max(20, wormhole_r(w) + 3):
+                return ("wormhole", i, "a")
+            if math.hypot(gx - bx, gy - by) <= max(20, wormhole_r(w) + 3):
+                return ("wormhole", i, "b")
+        for i, b in enumerate(ed["barriers"]):
+            if point_in_polygon(gx, gy, _barrier_poly(b)):
+                return ("barrier", i, None)
+        return None
+
+    def _ed_marquee_pick(self, x0, y0, x1, y1):
+        """Every editor item inside the box (x0, y0)-(x1, y1) as
+        [(kind, index)], in press order: point items (planets,
+        pads, docks, cores, fuel) by their center position, a
+        wormhole when either mouth is inside, a barrier when any
+        polygon point is inside."""
+        ed = self.editor
+        out = []
+
+        def inside(x, y):
+            return x0 <= x <= x1 and y0 <= y <= y1
+
+        for i, p in enumerate(ed["planets"]):
+            if inside(p["x"], p["y"]):
+                out.append(("planet", i))
+        for key, lst in (("start", ed["starts"]),
+                         ("target", ed["targets"])):
+            for i, mv in enumerate(lst):
+                mx, my = mover_xy(mv)
+                if inside(mx, my):
+                    out.append((key, i))
+        for key, lst in (("core", ed["cores"]),
+                         ("fuel", ed["fuel"])):
+            for i, entry in enumerate(lst):
+                ex, ey = mover_xy(entry)
+                if inside(ex, ey):
+                    out.append((key, i))
+        for i, w in enumerate(ed["wormholes"]):
+            ax, ay, bx, by = _wormhole_base(w)
+            if inside(ax, ay) or inside(bx, by):
+                out.append(("wormhole", i))
+        for i, b in enumerate(ed["barriers"]):
+            if any(inside(q[0], q[1]) for q in _barrier_poly(b)):
+                out.append(("barrier", i))
+        return out
 
     @staticmethod
     def _ed_offset_mover(mv, dx, dy):
@@ -11614,17 +11882,21 @@ class OrbitalGame:
         return None
 
     def _ed_copy(self):
-        """Copy the selected item into the editor clipboard (a deep
-        copy, so later edits to the original never change it). Copy
-        is not an undo step, and it never clears the selection."""
+        """Copy every selected item into the editor clipboard (deep
+        copies, so later edits to the originals never change them).
+        Copy is not an undo step, and it never clears the
+        selection."""
         if self.mode != "editor" or self.editor is None:
             return
-        sel = self._ed_selected()
-        if sel is None:
+        sels = self._ed_selections()
+        if not sels:
             return
-        kind, _idx, item = sel
-        self._ed_clipboard = (kind, copy.deepcopy(item))
-        self.message = f"Copied {kind}."
+        self._ed_clipboard = [(kind, copy.deepcopy(item))
+                              for kind, _idx, item in sels]
+        if len(sels) == 1:
+            self.message = f"Copied {sels[0][0]}."
+        else:
+            self.message = f"Copied {len(sels)} items."
         # the Paste button enables on a copy, so redraw the editor
         # buttons right away instead of waiting for the next edit
         self.ed_dirty = True
@@ -11653,25 +11925,25 @@ class OrbitalGame:
         return {"poly": [list(q) for q in entry], "label": label}
 
     def _ed_paste(self):
-        """Paste the clipboard as a new item, offset so it does not
-        land exactly on the original, and select it. One undo step;
-        at the cap for its kind it refuses and pastes nothing. The
-        offset item is first shifted into the field with one
-        translation (so a barrier or a path keeps its shape) and
-        then run through the same placement rules the editor tools
-        enforce, so a paste can never create an item the tools
-        would refuse (a core in the wormhole gap, a pad on a
-        planet, a barrier over a pad, an orbit off the field): a
-        refused paste pastes nothing and takes no undo step. An
-        item wider or taller than the field is refused outright
-        instead of pasted collapsed. Returns True when an item
-        was pasted."""
+        """Paste the clipboard as new items, offset so they do not
+        land exactly on the originals, and select them. One undo
+        step for the whole paste; at the cap for a kind it refuses
+        and pastes nothing. Every item is first shifted into the
+        field with one translation (so a barrier or a path keeps
+        its shape) and then run through the same placement rules
+        the editor tools enforce, so a paste can never create an
+        item the tools would refuse (a core in the wormhole gap,
+        a pad on a planet, a barrier over a pad, an orbit off the
+        field): a refused paste pastes nothing and takes no undo
+        step. An item wider or taller than the field is refused
+        outright instead of pasted collapsed. The whole paste is
+        atomic: if any one item is refused, none of them paste.
+        Returns True when items were pasted."""
         if self.mode != "editor" or self.editor is None:
             return False
         clip = self._ed_clipboard
-        if clip is None:
+        if not clip:
             return False
-        kind, item = clip
         ed = self.editor
         lists = {"planet": ed["planets"], "start": ed["starts"],
                  "target": ed["targets"], "core": ed["cores"],
@@ -11683,49 +11955,69 @@ class OrbitalGame:
                 "barrier": (BARRIER_MAX, "barriers"),
                 "start": (STARTS_MAX, "start pads"),
                 "target": (DOCKS_MAX, "docks")}
-        lst = lists.get(kind)
-        if lst is None:
-            return False
-        cap, what = caps[kind]
-        if len(lst) >= cap:
-            self.message = f"At most {cap} {what}."
-            return False
-        it = self._ed_offset_item(kind, item, self._ED_CLIP_DX,
-                                  self._ED_CLIP_DY)
-        if not self._ed_clamp_item_to_field(kind, it):
-            # wider or taller than the field: no shift can fit it,
-            # so refuse rather than pasting a collapsed shape
-            self.message = "Too big to fit in the field."
-            return False
-        refusal = self._ed_paste_refusal(kind, it, ed)
-        if refusal is not None:
-            self.message = refusal
-            return False
-        if kind == "planet":
-            # a pasted planet gets a fresh label, never a duplicate:
-            # take the lowest free P-number, so a deleted P2 frees
-            # its name for the next paste instead of stacking P25s
-            used = {str(p.get("label", "")) for p in ed["planets"]}
-            n = 1
-            while f"P{n}" in used:
-                n += 1
-            it["label"] = f"P{n}"
-        elif kind == "barrier":
-            # a pasted barrier gets a fresh label the same way,
-            # never a duplicate: the lowest free B-number
-            it = self._ed_label_barrier(
-                it, self._ed_free_barrier_label(ed))
+        # validate everything first, so a late refusal cannot
+        # leave half a paste behind
+        counts = {}
+        used_planet_labels = {str(p.get("label", ""))
+                              for p in ed["planets"]}
+        used_barrier_labels = {b.get("label", "")
+                               for b in ed["barriers"]
+                               if isinstance(b, dict)}
+        new_items = []
+        for kind, item in clip:
+            lst = lists.get(kind)
+            if lst is None:
+                return False
+            cap, what = caps[kind]
+            counts[kind] = counts.get(kind, 0) + 1
+            if len(lst) + counts[kind] - 1 >= cap:
+                self.message = f"At most {cap} {what}."
+                return False
+            it = self._ed_offset_item(kind, item, self._ED_CLIP_DX,
+                                      self._ED_CLIP_DY)
+            if not self._ed_clamp_item_to_field(kind, it):
+                # wider or taller than the field: no shift can fit
+                # it, so refuse rather than pasting a collapsed shape
+                self.message = "Too big to fit in the field."
+                return False
+            refusal = self._ed_paste_refusal(kind, it, ed)
+            if refusal is not None:
+                self.message = refusal
+                return False
+            if kind == "planet":
+                # a pasted planet gets a fresh label, never a
+                # duplicate: take the lowest free P-number, so a
+                # deleted P2 frees its name for the next paste
+                # instead of stacking P25s (labels already handed
+                # out in this same paste count as used)
+                n = 1
+                while f"P{n}" in used_planet_labels:
+                    n += 1
+                it["label"] = f"P{n}"
+                used_planet_labels.add(f"P{n}")
+            elif kind == "barrier":
+                # a pasted barrier gets a fresh label the same way,
+                # never a duplicate: the lowest free B-number
+                n = 1
+                while f"B{n}" in used_barrier_labels:
+                    n += 1
+                it = self._ed_label_barrier(it, f"B{n}")
+                used_barrier_labels.add(f"B{n}")
+            new_items.append((kind, it))
         self.ed_push_undo()
-        lst.append(it)
-        ed["sel"] = (kind, len(lst) - 1)
-        if kind == "planet":
-            ed["motion_sel"] = ("planet", len(lst) - 1)
-        elif kind in ("start", "target"):
-            ed["motion_sel"] = ("mover", (kind, len(lst) - 1))
-        else:
-            ed["motion_sel"] = None
+        new_sel = []
+        for kind, it in new_items:
+            lists[kind].append(it)
+            new_sel.append((kind, len(lists[kind]) - 1))
+        ed["sel"] = new_sel
+        prim = self._ed_primary_sel()
+        ed["motion_sel"] = (self._ed_motion_sel_for(*prim)
+                            if prim is not None else None)
         self.ed_dirty = True
-        self.message = f"Pasted {kind}."
+        if len(new_items) == 1:
+            self.message = f"Pasted {new_items[0][0]}."
+        else:
+            self.message = f"Pasted {len(new_items)} items."
         return True
 
     def _ed_duplicate(self):
@@ -11734,13 +12026,15 @@ class OrbitalGame:
         step. Nothing selected: nothing happens."""
         if self.mode != "editor" or self.editor is None:
             return
-        sel = self._ed_selected()
-        if sel is None:
+        sels = self._ed_selections()
+        if not sels:
             return
-        kind = sel[0]
         self._ed_copy()
         if self._ed_paste():
-            self.message = f"Duplicated {kind}."
+            if len(sels) == 1:
+                self.message = f"Duplicated {sels[0][0]}."
+            else:
+                self.message = f"Duplicated {len(sels)} items."
 
     def _ed_sync_barrier_orbit_pos(self, b):
         """A moving barrier's stored polygon is its t=0 position, so
@@ -11903,7 +12197,7 @@ class OrbitalGame:
                 mx, my = mover_xy(mv)
                 if math.hypot(gx - mx, gy - my) > get_r(mv) + 4:
                     continue
-                ed["sel"] = (key, mi)
+                ed["sel"] = [(key, mi)]
                 ed["motion_sel"] = ("mover", (key, mi))
                 self._ed_resize_mover(mv, direction * step,
                                       lo, hi, default)
@@ -11918,7 +12212,7 @@ class OrbitalGame:
                 ex, ey = _pickup_pos(entry, 0.0)
                 if math.hypot(gx - ex, gy - ey) > max(14, get_r(entry)):
                     continue
-                ed["sel"] = (key, mi)
+                ed["sel"] = [(key, mi)]
                 ed["motion_sel"] = (key, mi)
                 self._ed_resize_pickup(lst, mi, direction * step,
                                        lo, hi, default)
@@ -11930,7 +12224,7 @@ class OrbitalGame:
             if math.hypot(gx - ax, gy - ay) > wr \
                     and math.hypot(gx - bx, gy - by) > wr:
                 continue
-            ed["sel"] = ("wormhole", wi)
+            ed["sel"] = [("wormhole", wi)]
             ed["motion_sel"] = ("wormhole", (wi, "a"))
             self._ed_resize_wormhole(ed, wi, direction * step)
             self.ed_dirty = True
@@ -11962,7 +12256,7 @@ class OrbitalGame:
         for i, p in enumerate(ed["planets"]):
             if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 6:
                 target = p
-                ed["sel"] = ("planet", i)
+                ed["sel"] = [("planet", i)]
                 ed["motion_sel"] = ("planet", i)
                 break
         if target is None:
@@ -12190,11 +12484,11 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return
-        sel_renameable = ed["sel"] is not None \
-            and ((ed["sel"][0] == "planet"
-                  and ed["sel"][1] < len(ed["planets"]))
-                 or (ed["sel"][0] == "barrier"
-                     and ed["sel"][1] < len(ed["barriers"])))
+        sel_renameable = len(ed["sel"]) == 1 \
+            and ((ed["sel"][0][0] == "planet"
+                  and ed["sel"][0][1] < len(ed["planets"]))
+                 or (ed["sel"][0][0] == "barrier"
+                     and ed["sel"][0][1] < len(ed["barriers"])))
         self.ed_rename_btn.config(
             state="normal" if sel_renameable else "disabled")
         self.ed_undo_btn.config(
@@ -12377,6 +12671,14 @@ class OrbitalGame:
                 for (qx, qy) in poly:
                     c.create_oval(X(qx - 3), X(qy - 3), X(qx + 3),
                                   X(qy + 3), outline=col, width=1)
+        # the marquee rubber-band box while a Sel box-select drag
+        # is in progress (dashed, same outline as the rings)
+        if ed.get("marquee") is not None:
+            x0, y0, x1, y1 = ed["marquee"]
+            c.create_rectangle(X(min(x0, x1)), X(min(y0, y1)),
+                               X(max(x0, x1)), X(max(y0, y1)),
+                               outline=COLORS["probe"], width=1,
+                               dash=(4, 3))
         if ed["worm_next"]:
             wx, wy = ed["worm_next"]
             c.create_oval(X(wx - 20), X(wy - 20), X(wx + 20), X(wy + 20),
@@ -12460,7 +12762,7 @@ class OrbitalGame:
                               dash=(3, 3))
         for i, p in enumerate(ed["planets"]):
             r = p["r"]
-            if ed["sel"] == ("planet", i):
+            if ("planet", i) in ed["sel"]:
                 c.create_oval(X(p["x"] - r - 6), X(p["y"] - r - 6),
                               X(p["x"] + r + 6), X(p["y"] + r + 6),
                               outline=COLORS["probe"], width=1, dash=(3, 3))
@@ -12645,50 +12947,48 @@ class OrbitalGame:
                 c.create_text(X(fx), X(fy + 22), text=" - ".join(parts),
                               fill=COLORS["dim"],
                               font=("Consolas", self.FS(9)))
-        # selection ring for whatever the Select tool picked (planets
+        # a dashed white ring around each selected object (planets
         # get theirs in the planet loop above)
-        sel = ed["sel"]
-        if sel is not None:
-            kind, sidx = sel
-            if kind == "start" and sidx < len(ed["starts"]):
-                mx, my = mover_xy(ed["starts"][sidx])
-                sr = pad_r(ed["starts"][sidx]) + 14
-                c.create_oval(X(mx - sr), X(my - sr), X(mx + sr),
-                              X(my + sr), outline=COLORS["probe"],
-                              width=1, dash=(3, 3))
-            elif kind == "target" and sidx < len(ed["targets"]):
-                mx, my = mover_xy(ed["targets"][sidx])
-                sr = dock_r(ed["targets"][sidx]) + 6
-                c.create_oval(X(mx - sr),
-                              X(my - sr),
-                              X(mx + sr),
-                              X(my + sr),
-                              outline=COLORS["probe"], width=1,
-                              dash=(3, 3))
-            elif kind == "core" and sidx < len(ed["cores"]):
-                cx, cy = _pickup_pos(ed["cores"][sidx], 0.0)
-                sr = max(14, core_r(ed["cores"][sidx]))
-                c.create_oval(X(cx - sr), X(cy - sr), X(cx + sr),
-                              X(cy + sr), outline=COLORS["probe"],
-                              width=1, dash=(3, 3))
-            elif kind == "fuel" and sidx < len(ed["fuel"]):
-                fx, fy = _pickup_pos(ed["fuel"][sidx], 0.0)
-                sr = max(14, fuel_r(ed["fuel"][sidx]))
-                c.create_oval(X(fx - sr), X(fy - sr), X(fx + sr),
-                              X(fy + sr), outline=COLORS["probe"],
-                              width=1, dash=(3, 3))
-            elif kind == "wormhole" and sidx < len(ed["wormholes"]):
-                ax, ay, bx, by = _wormhole_base(ed["wormholes"][sidx])
-                sr = max(26, wormhole_r(ed["wormholes"][sidx]) + 9)
-                for (wx, wy) in ((ax, ay), (bx, by)):
-                    c.create_oval(X(wx - sr), X(wy - sr), X(wx + sr),
-                                  X(wy + sr), outline=COLORS["probe"],
+        for kind, sidx in list(ed.get("sel") or []):
+                if kind == "start" and sidx < len(ed["starts"]):
+                    mx, my = mover_xy(ed["starts"][sidx])
+                    sr = pad_r(ed["starts"][sidx]) + 14
+                    c.create_oval(X(mx - sr), X(my - sr), X(mx + sr),
+                                  X(my + sr), outline=COLORS["probe"],
                                   width=1, dash=(3, 3))
-            elif kind == "barrier" and sidx < len(ed["barriers"]):
-                pts = _barrier_poly(ed["barriers"][sidx])
-                c.create_polygon(*[X(v) for q in pts for v in q],
-                                 outline=COLORS["probe"], width=2,
-                                 dash=(4, 3), fill="")
+                elif kind == "target" and sidx < len(ed["targets"]):
+                    mx, my = mover_xy(ed["targets"][sidx])
+                    sr = dock_r(ed["targets"][sidx]) + 6
+                    c.create_oval(X(mx - sr),
+                                  X(my - sr),
+                                  X(mx + sr),
+                                  X(my + sr),
+                                  outline=COLORS["probe"], width=1,
+                                  dash=(3, 3))
+                elif kind == "core" and sidx < len(ed["cores"]):
+                    cx, cy = _pickup_pos(ed["cores"][sidx], 0.0)
+                    sr = max(14, core_r(ed["cores"][sidx]))
+                    c.create_oval(X(cx - sr), X(cy - sr), X(cx + sr),
+                                  X(cy + sr), outline=COLORS["probe"],
+                                  width=1, dash=(3, 3))
+                elif kind == "fuel" and sidx < len(ed["fuel"]):
+                    fx, fy = _pickup_pos(ed["fuel"][sidx], 0.0)
+                    sr = max(14, fuel_r(ed["fuel"][sidx]))
+                    c.create_oval(X(fx - sr), X(fy - sr), X(fx + sr),
+                                  X(fy + sr), outline=COLORS["probe"],
+                                  width=1, dash=(3, 3))
+                elif kind == "wormhole" and sidx < len(ed["wormholes"]):
+                    ax, ay, bx, by = _wormhole_base(ed["wormholes"][sidx])
+                    sr = max(26, wormhole_r(ed["wormholes"][sidx]) + 9)
+                    for (wx, wy) in ((ax, ay), (bx, by)):
+                        c.create_oval(X(wx - sr), X(wy - sr), X(wx + sr),
+                                      X(wy + sr), outline=COLORS["probe"],
+                                      width=1, dash=(3, 3))
+                elif kind == "barrier" and sidx < len(ed["barriers"]):
+                    pts = _barrier_poly(ed["barriers"][sidx])
+                    c.create_polygon(*[X(v) for q in pts for v in q],
+                                     outline=COLORS["probe"], width=2,
+                                     dash=(4, 3), fill="")
 
 
 # ----------------------------------------------------------------------
