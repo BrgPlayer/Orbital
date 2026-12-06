@@ -955,9 +955,9 @@ def _segments_cross(p1, p2, p3, p4):
 def _polys_intersect(a, b):
     """True if polygons a and b overlap at all: a point of either
     inside the other, or any two edges properly crossing. Used by
-    Del Bar, which removes a whole barrier when the cutter touches
-    it anywhere - a barrier the cutter only grazes is still gone,
-    so there is never a sliver left behind."""
+    subtract_polygon to skip a clip that is nowhere near the
+    subject - a clip that only grazes a wall still cuts it, so
+    there is never a sliver left behind."""
     for (qx, qy) in a:
         if point_in_polygon(qx, qy, b):
             return True
@@ -2601,10 +2601,10 @@ EDITOR_HELP_TEXT = (
     "to lay down polygon corners, then release Shift to "
     "close the shape - a barrier needs 3 corners and a "
     "real area, so a line makes nothing. "
-    "Del Bar tool works the same way but deletes a whole "
-    "barrier instead: drag a rectangle over a wall, or "
-    "Shift+click a shape - any wall it touches is gone, "
-    "never cut in pieces. "
+    "Del Bar tool works the same way but cuts barrier out "
+    "instead: drag a rectangle over part of a wall to cut "
+    "it away, or Shift+click a shape - cutting a smaller "
+    "shape out of the middle of a big one leaves a ring. "
     "Double-click a planet or a barrier to rename it. "
     "Ctrl+Z undoes the last change, Ctrl+Y redoes it. "
     "Copy, Paste and Duplicate (Copy/Paste/Duplicate buttons, or "
@@ -10974,13 +10974,7 @@ class OrbitalGame:
         if not polygon_is_simple(pts):
             return   # a bowtie is not a real shape
         if erase:
-            # Del Bar removes a whole barrier: any wall the shape
-            # touches anywhere is gone entirely, never cut into
-            # pieces (erase_from_barriers still exists for the
-            # polygon math, but Del Bar never splits a wall)
-            ed["barriers"] = [b for b in ed["barriers"]
-                             if not _polys_intersect(_barrier_poly(b),
-                                                    pts)]
+            ed["barriers"] = erase_from_barriers(ed["barriers"], pts)
         else:
             if len(ed["barriers"]) >= BARRIER_MAX:
                 return
@@ -11014,13 +11008,8 @@ class OrbitalGame:
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
         if erase:
-            # Del Bar removes a whole barrier: any wall the
-            # rectangle touches anywhere is gone entirely, never
-            # cut into pieces
-            rect = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-            ed["barriers"] = [b for b in ed["barriers"]
-                             if not _polys_intersect(_barrier_poly(b),
-                                                    rect)]
+            ed["barriers"] = erase_from_barriers(ed["barriers"],
+                                                 (x0, y0, x1, y1))
         else:
             if len(ed["barriers"]) >= BARRIER_MAX:
                 return

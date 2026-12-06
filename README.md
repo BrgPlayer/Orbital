@@ -169,9 +169,10 @@ orbytes and probe colors, your achievements, and your settings.)
   close the shape — a barrier needs 3 corners and a real area, so a
   line makes nothing, and a barrier can't cover the pad or the dock.
   Every barrier gets a name — B1, B2, and so on — shown in the middle
-  of the barrier, in the editor and in flight. **Del Bar** deletes a
-  whole barrier: drag a rectangle over a barrier, or Shift+click a
-  shape, and the whole barrier is gone — it is never cut into pieces.
+  of the barrier, in the editor and in flight. **Del Bar** cuts
+  barrier away the same way: drag a rectangle over part of a wall
+  to cut it out, or Shift+click a shape — cutting a smaller shape
+  out of the middle of a big one leaves a ring.
   Click a planet or a barrier to select it, then press **Rename** (or
   double-click it) to rename it — the name shows under a planet and
   in the middle of a barrier, and it travels with the level when you
