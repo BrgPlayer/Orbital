@@ -998,6 +998,10 @@ def erase_from_barriers(barriers, clip):
                     break
             motion = {k: entry[k] for k in ("orbit", "path")
                       if k in entry}
+            if entry.get("label"):
+                # a cut wall keeps its name on every piece, the
+                # same way the pieces keep its motion
+                motion["label"] = str(entry["label"])[:18]
             for piece in pieces:
                 out.append({"poly": piece, **motion} if motion else piece)
             continue
@@ -1067,6 +1071,9 @@ def level_barriers(lv):
             continue
         if isinstance(b, dict):
             entry = {"poly": pts}
+            label = str(b.get("label", ""))[:18]
+            if label:
+                entry["label"] = label
             pulse = _norm_pulse(b.get("pulse"))
             if pulse is not None:
                 entry["pulse"] = pulse
@@ -1085,7 +1092,7 @@ def level_barriers(lv):
             if "path" in entry:
                 entry.pop("orbit", None)   # one motion type, path wins
             out.append(entry if "orbit" in entry or "path" in entry
-                       or "pulse" in entry else pts)
+                       or "pulse" in entry or "label" in entry else pts)
         else:
             out.append(pts)
     return out
@@ -1436,6 +1443,8 @@ def _barrier_copy(entry):
     if not isinstance(entry, dict):
         return [list(q) for q in entry]
     out = {"poly": [list(q) for q in entry["poly"]]}
+    if entry.get("label"):
+        out["label"] = str(entry["label"])[:18]
     if entry.get("pulse"):
         out["pulse"] = dict(entry["pulse"])
     if entry.get("orbit"):
@@ -1450,9 +1459,11 @@ def _barrier_copy(entry):
 
 def _barrier_to_code(entry):
     """A barrier for a share code: a plain polygon list, or a dict
-    with its orbit/path when it moves."""
+    with its label and its orbit/path when it moves."""
     if isinstance(entry, dict):
         out = {"poly": [[q[0], q[1]] for q in entry["poly"]]}
+        if entry.get("label"):
+            out["label"] = str(entry["label"])[:18]
         if entry.get("pulse"):
             out["pulse"] = dict(entry["pulse"])
         if entry.get("orbit"):
@@ -2423,6 +2434,9 @@ def code_to_level(code):
                    for q in raw_poly[:BARRIER_MAX_PTS]
                    if isinstance(q, (list, tuple)) and len(q) == 2]
             entry = {"poly": pts}
+            label = str(b.get("label", ""))[:18]
+            if label:
+                entry["label"] = label
             pulse = _norm_pulse(b.get("pulse"))
             if pulse is not None:
                 entry["pulse"] = pulse
@@ -2566,7 +2580,7 @@ EDITOR_HELP_TEXT = (
     "instead: drag a rectangle over part of a wall to cut "
     "it away, or Shift+click a shape - cutting a smaller "
     "shape out of the middle of a big one leaves a ring. "
-    "Double-click a planet to rename it. "
+    "Double-click a planet or a barrier to rename it. "
     "Ctrl+Z undoes the last change, Ctrl+Y redoes it. "
     "Copy, Paste and Duplicate (Copy/Paste/Duplicate buttons, or "
     "Ctrl+C / Ctrl+V / Ctrl+D): copy the selected planet, pad, "
@@ -2581,10 +2595,10 @@ EDITOR_HELP_TEXT = (
     "Number all numbers every core 1, 2, 3 in list order; Clear "
     "numbers removes all numbering. Cores left unnumbered can be "
     "collected any time. "
-    "Pulse tool: click a planet to make its gravity blink "
-    "on and off (2 seconds on, 2 off by default) - wheel "
-    "over a pulsing planet = on-time, Shift+wheel = cycle "
-    "length. "
+    "Pulse tool: click a planet, pad, dock, core, fuel, "
+    "wormhole mouth, or barrier to make it blink on and off "
+    "(2 seconds on, 2 off by default) - wheel over a pulsing "
+    "one = on-time, Shift+wheel = cycle length. "
     "Orbit and Path boxes set the speed of the "
     "selected planet or the pad/dock - the wheel does the "
     "same thing, hovered over the thing with the Orbit or "
@@ -5081,12 +5095,13 @@ class OrbitalGame:
         self._sync_sliders()
 
     def on_double_click(self, event):
-        """Double-click a planet in the editor to rename it. The
-        first click of the pair starts a drag, so clear it. In
-        play mode a quick second press arrives as a Double event
-        instead of a ButtonPress (a third as Triple): without
-        this, a fast re-press to re-aim would silently start no
-        drag, so the Double/Triple is treated as a press there."""
+        """Double-click a planet or a barrier in the editor to
+        rename it. The first click of the pair starts a drag, so
+        clear it. In play mode a quick second press arrives as a
+        Double event instead of a ButtonPress (a third as Triple):
+        without this, a fast re-press to re-aim would silently
+        start no drag, so the Double/Triple is treated as a press
+        there."""
         if self.mode != "editor":
             self.on_press(event)
             return
@@ -5098,6 +5113,14 @@ class OrbitalGame:
             if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
                 ed["sel"] = ("planet", i)
                 ed["drag"] = None
+                self.rename_planet()
+                return
+        for i, b in enumerate(ed["barriers"]):
+            if point_in_polygon(gx, gy, _barrier_poly(b)):
+                ed["sel"] = ("barrier", i)
+                ed["drag"] = None
+                ed["drag_x"] = None
+                ed["drag_y"] = None
                 self.rename_planet()
                 return
 
@@ -6264,6 +6287,7 @@ class OrbitalGame:
             self.it_grid = []
             self.it_routes = []
             self.it_barriers = []
+            self.it_barrier_labels = []
             self.it_pads = []
             self.it_docks = []
             self.it_pad = {}
@@ -6395,6 +6419,18 @@ class OrbitalGame:
                         *[X(v) for q in route for v in q],
                         fill="#3a5a8c", width=1, dash=(4, 4),
                         state=routes_state))
+        # every barrier gets a label item at its centroid (static
+        # ones never move, but the same per-frame update drives
+        # them); an unlabeled barrier gets an empty text item so
+        # the list stays parallel to self.barriers
+        self.it_barrier_labels = []
+        for entry in self.barriers:
+            poly = barrier_poly_at(entry, 0.0)
+            cx, cy = barrier_centroid(poly)
+            lab = entry.get("label") if isinstance(entry, dict) else ""
+            self.it_barrier_labels.append(c.create_text(
+                X(cx), X(cy), text=lab, fill=COLORS["dim"],
+                font=("Consolas", self.FS(9)), state=labels_state))
         # the pads and the docks (dynamic: they can move) - one
         # item set per pad / dock, so a multi-pad level draws them all
         self.it_pads = []
@@ -6733,6 +6769,16 @@ class OrbitalGame:
                                      if isinstance(e, dict) else None,
                                      self.clock)
                          else _blend(BARRIER_FILL, "#0b1020", 0.65))
+        # barrier labels ride the walls: the centroid follows the
+        # polygon every frame, so a moving wall carries its name
+        # with it; an unlabeled barrier shows nothing
+        for item, poly, e in zip(getattr(self, "it_barrier_labels", []),
+                                 self.barrier_polys, self.barriers):
+            cx, cy = barrier_centroid(poly)
+            c.coords(item, X(cx), X(cy))
+            lab = e.get("label") if isinstance(e, dict) else ""
+            c.itemconfig(item, text=lab,
+                         state="normal" if labels_on and lab else "hidden")
         # wormhole mouths pulse gently - a moving pair rides the
         # mission clock, so the rings are repositioned every frame
         # like the cores and fuel, or they sit still where they
@@ -6979,6 +7025,8 @@ class OrbitalGame:
             "barriers": [_barrier_copy(b) for b in level_barriers(lv)],
             "core_order": bool(lv.get("core_order", False)),
             "drag": None, "sel": None, "worm_next": None,
+            "drag_x": None, "drag_y": None,
+            "drag_mouth": None,
             "_drag_undo_pushed": False,
             "orbit_next": None, "path_next": None,
             "orbit_mover": None, "path_mover": None,
@@ -6992,6 +7040,17 @@ class OrbitalGame:
             "barrier_poly": None, "barrier_rect": None,
             "barrier_cur": None, "delbarrier_poly": None,
             "delbarrier_rect": None, "delbarrier_cur": None}
+        # barriers without a label (plain polygons from old customs
+        # and share codes) get the lowest free B-number on open,
+        # the same rule a pasted planet uses for P-numbers: the
+        # editor always shows a name. Planets have no such fallback
+        # - the model requires their labels - so this follows the
+        # paste rule. In flight an unlabeled barrier shows nothing.
+        for i, b in enumerate(ed["barriers"]):
+            if isinstance(b, dict) and b.get("label"):
+                continue
+            ed["barriers"][i] = OrbitalGame._ed_label_barrier(
+                b, OrbitalGame._ed_free_barrier_label(ed))
         # stamp the resolved order numbers into the editor's core
         # dicts, so the saved level carries explicit numbers: a
         # legacy boolean True becomes its list-order number, a
@@ -8591,37 +8650,54 @@ class OrbitalGame:
             self._ed_push_if_changed(before)
 
     def rename_planet(self):
-        """Rename the selected planet (editor). The label is what the
-        play field shows under it, and it travels with the level
-        through save / playtest / share."""
+        """Rename the selected planet or barrier (editor). The label
+        is what the play field shows under a planet, or at a
+        barrier's center, and it travels with the level through
+        save / playtest / share."""
         ed = self.editor
         if ed is None or ed["sel"] is None \
-                or ed["sel"][0] != "planet" \
-                or ed["sel"][1] >= len(ed["planets"]):
+                or ed["sel"][0] not in ("planet", "barrier"):
             return
-        p = ed["planets"][ed["sel"][1]]
+        kind, idx = ed["sel"]
+        lst = ed["planets"] if kind == "planet" else ed["barriers"]
+        if idx >= len(lst):
+            return
+        what = "planet" if kind == "planet" else "barrier"
+        item = lst[idx]
+        cur = item["label"] if kind == "planet" else (
+            item.get("label", "") if isinstance(item, dict) else "")
         win = self._dialog_window("rename_planet")
         if win is None:
             return
-        win.title("Rename planet")
+        win.title(f"Rename {what}")
         win.resizable(False, False)
         win.configure(bg="#0b1020")
         tk.Label(win, bg="#0b1020", fg=COLORS["text"],
                  font=("Consolas", self.FS(11), "bold"),
-                 text="Rename planet").pack(padx=14, pady=(12, 2))
+                 text=f"Rename {what}").pack(padx=14, pady=(12, 2))
         entry = tk.Entry(win, width=24, bg="#16213c", fg=COLORS["text"],
                          insertbackground="#dbe7ff", relief="flat",
                          font=("Consolas", self.FS(10)))
-        entry.insert(0, p["label"])
+        entry.insert(0, cur)
         entry.pack(padx=14, pady=8)
         entry.select_range(0, "end")
         entry.focus_set()
 
         def do_rename(_event=None):
             name = entry.get().strip()[:18]
-            if name and name != p["label"]:
+            if name and name != cur:
                 self.ed_push_undo()
-                p["label"] = name
+                if kind == "planet":
+                    item["label"] = name
+                elif isinstance(item, dict):
+                    item["label"] = name
+                else:
+                    # a plain polygon barrier becomes a dict to
+                    # carry the name - the label has nowhere else
+                    # to live
+                    ed["barriers"][idx] = {
+                        "poly": [list(q) for q in item],
+                        "label": name}
                 self.ed_dirty = True
             win.destroy()
 
@@ -9559,7 +9635,8 @@ class OrbitalGame:
         ed["motion_sel"] = None
         ed["drag"] = None
         for key in ("worm_next", "orbit_next", "path_next",
-                    "_drag_undo_pushed",
+                    "_drag_undo_pushed", "drag_x", "drag_y",
+                    "drag_mouth",
                     "orbit_mover", "path_mover", "orbit_barrier",
                     "path_barrier", "orbit_core", "path_core",
                     "orbit_fuel", "path_fuel",
@@ -9850,14 +9927,28 @@ class OrbitalGame:
                 if mouth is not None:
                     ed["sel"] = ("wormhole", i)
                     ed["motion_sel"] = ("wormhole", (i, mouth))
-                    ed["drag"] = None
+                    # Sel-drag moves ONLY the grabbed mouth: the
+                    # other mouth stays exactly where it is, with
+                    # its own orbit/path untouched. The anchor is
+                    # the press point; each drag event shifts by
+                    # the pointer's move since the last one, so
+                    # the mouth never jumps under the cursor.
+                    ed["drag"] = ("wormhole", i)
+                    ed["drag_mouth"] = mouth
+                    ed["drag_x"] = round(gx)
+                    ed["drag_y"] = round(gy)
                     self.ed_dirty = True
                     return
             for i, b in enumerate(ed["barriers"]):
                 if point_in_polygon(gx, gy, _barrier_poly(b)):
                     ed["sel"] = ("barrier", i)
                     ed["motion_sel"] = ("barrier", i)
-                    ed["drag"] = None
+                    # Sel-drag moves the whole polygon as one unit:
+                    # every point shifts by the drag delta, and a
+                    # moving barrier's orbit/path shifts with it.
+                    ed["drag"] = ("barrier", i)
+                    ed["drag_x"] = round(gx)
+                    ed["drag_y"] = round(gy)
                     self.ed_dirty = True
                     return
             # empty space: deselect
@@ -10692,14 +10783,15 @@ class OrbitalGame:
                 return
             # barriers: a plain polygon becomes a dict when a pulse
             # is added, and goes back to plain when it leaves and
-            # nothing else moves it
+            # nothing else moves it or names it
             for i, b in enumerate(ed["barriers"]):
                 if point_in_polygon(gx, gy, _barrier_poly(b)):
                     ed["sel"] = ("barrier", i)
                     ed["motion_sel"] = ("barrier", i)
                     if isinstance(b, dict) and b.get("pulse"):
                         del b["pulse"]
-                        if not b.get("orbit") and not b.get("path"):
+                        if not b.get("orbit") and not b.get("path") \
+                                and not b.get("label"):
                             ed["barriers"][i] = [list(q)
                                                  for q in b["poly"]]
                     else:
@@ -10877,7 +10969,9 @@ class OrbitalGame:
                 mx, my = mover_xy(mv)
                 if point_in_polygon(mx, my, pts):
                     return   # a barrier on a pad or dock breaks the level
-            ed["barriers"].append(pts)
+            ed["barriers"].append(
+                {"poly": pts,
+                 "label": self._ed_free_barrier_label(ed)})
         self.ed_dirty = True
 
     def _ed_finish_barrier_rect(self, erase):
@@ -10911,7 +11005,9 @@ class OrbitalGame:
                 mx, my = mover_xy(mv)
                 if point_in_polygon(mx, my, pts):
                     return   # a barrier on a pad or dock breaks the level
-            ed["barriers"].append(pts)
+            ed["barriers"].append(
+                {"poly": pts,
+                 "label": self._ed_free_barrier_label(ed)})
         self.ed_dirty = True
 
     def _on_shift_release(self, _event):
@@ -11113,14 +11209,78 @@ class OrbitalGame:
                         for (qx, qy) in entry["path"]["pts"]]
             else:
                 lst[didx] = [round(gx), round(gy)]
+        elif kind == "barrier":
+            # Dragging a barrier moves the whole polygon as one
+            # unit. The shift is the pointer's move since the last
+            # drag event (the grab point, not the item's center),
+            # so the item never jumps under the cursor.
+            # _ed_shift_item moves the orbit/path specs along with
+            # the item, and the field clamp keeps the whole item
+            # inside 960x600.
+            lst = ed["barriers"]
+            if didx >= len(lst):
+                return
+            if ed.get("drag_x") is None:
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
+                return
+            dx = round(gx) - ed["drag_x"]
+            dy = round(gy) - ed["drag_y"]
+            if dx or dy:
+                self._ed_shift_item(kind, lst[didx], dx, dy)
+                self._ed_clamp_item_to_field(kind, lst[didx])
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
+        elif kind == "wormhole":
+            # Sel-drag moves ONLY the grabbed mouth: its stored
+            # position and its own orbit/path ride the drag delta,
+            # and the other mouth never moves - neither its
+            # position nor its motion specs. A plain 4-tuple
+            # becomes a per-mouth dict first (same conversion the
+            # Pulse tool does), so the unmoved mouth keeps its
+            # exact coordinates; the conversion happens here,
+            # inside the undoable drag step, so a press that never
+            # becomes a drag changes nothing.
+            lst = ed["wormholes"]
+            if didx >= len(lst):
+                return
+            mouth = ed.get("drag_mouth")
+            if mouth not in ("a", "b"):
+                return
+            if ed.get("drag_x") is None:
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
+                return
+            dx = round(gx) - ed["drag_x"]
+            dy = round(gy) - ed["drag_y"]
+            if dx or dy:
+                w = lst[didx]
+                if not isinstance(w, dict):
+                    ax, ay, bx, by = _wormhole_base(w)
+                    w = {"a": {"x": ax, "y": ay},
+                         "b": {"x": bx, "y": by}}
+                    lst[didx] = w
+                mv = w[mouth]
+                if not isinstance(mv, dict):
+                    ax, ay, bx, by = _wormhole_base(w)
+                    mv = {"x": ax if mouth == "a" else bx,
+                          "y": ay if mouth == "a" else by}
+                    w[mouth] = mv
+                self._ed_offset_mover(mv, dx, dy)
+                self._ed_clamp_mover_to_field(mv)
+                ed["drag_x"] = round(gx)
+                ed["drag_y"] = round(gy)
         else:
-            return  # barriers and wormholes select but do not drag
+            return  # unknown drag kind: nothing to move
         self.ed_dirty = True
 
     def ed_release(self, _x, _y):
         if self.editor is None:
             return
         self.editor["drag"] = None
+        self.editor["drag_x"] = None
+        self.editor["drag_y"] = None
+        self.editor["drag_mouth"] = None
         self.editor["_drag_undo_pushed"] = False
         if self.editor["barrier_rect"] is not None:
             before = self._ed_snapshot()
@@ -11362,6 +11522,40 @@ class OrbitalGame:
             cls._ed_shift_item(kind, item, dx, dy)
         return True
 
+    @classmethod
+    def _ed_clamp_mover_to_field(cls, mv):
+        """Shift one mover (one wormhole mouth) into the 960x600
+        field with one translation over its own points only: its
+        stored position, its orbit center, and its path waypoints.
+        The other mouth is untouched, so the pair may stretch -
+        that is the point of dragging one mouth on its own. Same
+        single-translation rule as _ed_clamp_item_to_field, so a
+        path never collapses at the edge. Returns False when the
+        mouth's own span is wider or taller than the field and no
+        shift can fit it."""
+        pts = [(mv["x"], mv["y"])]
+        if mv.get("orbit"):
+            pts.append((mv["orbit"]["cx"], mv["orbit"]["cy"]))
+        if mv.get("path"):
+            pts.extend((q[0], q[1]) for q in mv["path"]["pts"])
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        if max(xs) - min(xs) > WIDTH or max(ys) - min(ys) > HEIGHT:
+            return False
+        dx = 0
+        if min(xs) < 0:
+            dx = -min(xs)
+        elif max(xs) > WIDTH:
+            dx = WIDTH - max(xs)
+        dy = 0
+        if min(ys) < 0:
+            dy = -min(ys)
+        elif max(ys) > HEIGHT:
+            dy = HEIGHT - max(ys)
+        if dx or dy:
+            cls._ed_offset_mover(mv, dx, dy)
+        return True
+
     def _ed_paste_refusal(self, kind, it, ed):
         """The paste refusal for an item at its final (clamped)
         spot, or None when the paste is legal: the same placement
@@ -11435,6 +11629,29 @@ class OrbitalGame:
         # buttons right away instead of waiting for the next edit
         self.ed_dirty = True
 
+    @staticmethod
+    def _ed_free_barrier_label(ed):
+        """The lowest free B-number for a new barrier: B1, B2, ...,
+        skipping labels already in use - the same rule pasted
+        planets use for P-numbers, so a deleted B2 frees its name
+        for the next barrier instead of stacking B25s."""
+        used = {b.get("label", "") for b in ed["barriers"]
+                if isinstance(b, dict)}
+        n = 1
+        while f"B{n}" in used:
+            n += 1
+        return f"B{n}"
+
+    @staticmethod
+    def _ed_label_barrier(entry, label):
+        """A barrier entry carrying `label`: a dict keeps its shape
+        and gains the label, a plain polygon list becomes a dict
+        holding the label - the label has nowhere else to live."""
+        if isinstance(entry, dict):
+            entry["label"] = label
+            return entry
+        return {"poly": [list(q) for q in entry], "label": label}
+
     def _ed_paste(self):
         """Paste the clipboard as a new item, offset so it does not
         land exactly on the original, and select it. One undo step;
@@ -11493,6 +11710,11 @@ class OrbitalGame:
             while f"P{n}" in used:
                 n += 1
             it["label"] = f"P{n}"
+        elif kind == "barrier":
+            # a pasted barrier gets a fresh label the same way,
+            # never a duplicate: the lowest free B-number
+            it = self._ed_label_barrier(
+                it, self._ed_free_barrier_label(ed))
         self.ed_push_undo()
         lst.append(it)
         ed["sel"] = (kind, len(lst) - 1)
@@ -11968,11 +12190,13 @@ class OrbitalGame:
         ed = self.editor
         if ed is None:
             return
-        sel_planet = ed["sel"] is not None \
-            and ed["sel"][0] == "planet" \
-            and ed["sel"][1] < len(ed["planets"])
+        sel_renameable = ed["sel"] is not None \
+            and ((ed["sel"][0] == "planet"
+                  and ed["sel"][1] < len(ed["planets"]))
+                 or (ed["sel"][0] == "barrier"
+                     and ed["sel"][1] < len(ed["barriers"])))
         self.ed_rename_btn.config(
-            state="normal" if sel_planet else "disabled")
+            state="normal" if sel_renameable else "disabled")
         self.ed_undo_btn.config(
             state="normal" if self._ed_undo else "disabled")
         self.ed_redo_btn.config(
@@ -12059,6 +12283,10 @@ class OrbitalGame:
                             c.create_line(*[X(v) for q in route for v in q],
                                           fill=COLORS["dim"], width=1,
                                           dash=(4, 4))
+                        for (qx, qy) in pth["pts"]:
+                            c.create_oval(X(qx - 3), X(qy - 3), X(qx + 3),
+                                          X(qy + 3), outline=COLORS["dim"],
+                                          width=1)
                     # each moving / pulsing mouth gets its own label
                     parts = _ed_motion_parts(mv)
                     if parts:
@@ -12076,6 +12304,12 @@ class OrbitalGame:
                     fill = _blend(fill, "#0b1020", 0.65)
             c.create_polygon(*[X(v) for q in pts for v in q],
                              fill=fill, outline="")
+            lab = b.get("label") if isinstance(b, dict) else ""
+            if lab:
+                bcx, bcy = barrier_centroid(pts)
+                c.create_text(X(bcx), X(bcy), text=lab,
+                              fill=COLORS["dim"],
+                              font=("Consolas", self.FS(9)))
             if isinstance(b, dict):
                 if b.get("orbit"):
                     orb = b["orbit"]
