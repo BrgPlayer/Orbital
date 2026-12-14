@@ -119,7 +119,12 @@ orbytes and probe colors, your achievements, and your settings.)
   moves). Drag from empty space to draw a selection box and grab
   everything inside it, and **Shift+click** to add or remove single
   items from the selection; Delete, Copy, Duplicate, and dragging all
-  work on everything selected at once. A level can have up to four
+  work on everything selected at once. The property boxes work on the
+  whole selection too: with several items selected, **Size**, **Mass**,
+  **Orbit spd**, **Path spd**, and **Pulse** apply to every selected
+  item that has that property — select three planets and set Mass once
+  to change all three — and mouse-wheel over one of the selected items
+  resizes them all. A level can have up to four
   start pads and four docks — the **Probes** box sets how many launch,
   **Probe par** how few must dock to finish, and **Mode** whether they
   fly one at a time or all at once. The **Rotate**

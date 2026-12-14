@@ -2641,7 +2641,10 @@ EDITOR_HELP_TEXT = (
     "Mass box: with the Sel tool, select a planet (round or "
     "shaped) and type its gravity multiplier (0.1 to 10.0, "
     "1.0 is normal) - a heavier planet pulls harder, and a "
-    "repulsor pushes harder, without looking any bigger.")
+    "repulsor pushes harder, without looking any bigger. "
+    "With several items selected, the Size, Mass, Orbit, "
+    "Path and Pulse boxes change every selected item that "
+    "has that property, and the Sel wheel resizes them all.")
 
 
 class OrbitalGame:
@@ -3136,7 +3139,9 @@ class OrbitalGame:
         # wormhole or planet: its radius in px (5..100, 2 px
         # steps). It shows the radius of the selected object and
         # lets it be typed in; the wheel does the same thing with
-        # the Sel tool. A barrier selected, or nothing: greyed out.
+        # the Sel tool. With several items selected it applies to
+        # every selected item that has a size. Only barriers (or
+        # nothing) selected: greyed out.
         tk.Label(self.ed_sub_row, text="Size:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
@@ -3155,7 +3160,8 @@ class OrbitalGame:
         # multiplier (0.1..10.0, 1.0 is normal). It changes how
         # hard the planet pulls - or pushes, for a repulsor -
         # without changing how big it looks. Nothing else has a
-        # mass: with anything else selected the box is greyed out.
+        # mass: the box is enabled when at least one planet is in
+        # the selection, and applies to every selected planet.
         tk.Label(self.ed_sub_row, text="Mass:", bg="#0b1020",
                  fg=COLORS["dim"],
                  font=("Consolas", self.FS(10))).pack(side="left",
@@ -8996,60 +9002,104 @@ class OrbitalGame:
         matches and the value commits as before."""
         return self._ed_box_synced.get(name) != key
 
-    def _ed_orbit_spd_changed(self):
-        tgt = self._ed_motion_target("orbit")
-        if tgt is None:
-            return
+    def _ed_box_untouched(self, box, name):
+        """True when the box still shows its committed text: the
+        user has not typed into it since the last sync. Commit
+        runs before every canvas press and Save, and with
+        several items selected an untouched box must be a
+        no-op - it shows the primary's value, and applying that
+        to the rest of the selection would silently overwrite
+        their differing values (and push an undo step) for a
+        change nobody made. Typing, or a spinbox arrow, changes
+        the text away from the committed baseline, and only
+        then does a commit apply to every selected item."""
+        try:
+            return box.get() == self._box_committed.get(name)
+        except tk.TclError:
+            return True
+
+    def _ed_collect_prop_targets(self, kind):
+        """(keys, dicts) for every selected item that has the
+        orbit / path / pulse property `kind`, in selection order
+        (the primary first, so a box shows its value when it has
+        the property, else the first selected item that does). A
+        selected wormhole contributes each mouth that has it.
+        The keys name the applicable selections, for the
+        stale-box guard."""
+        keys = []
+        out = []
+        for skind, idx, item in self._ed_selections():
+            if skind == "wormhole":
+                if isinstance(item, dict):
+                    for mouth in ("a", "b"):
+                        mv = item.get(mouth)
+                        if isinstance(mv, dict) and kind in mv:
+                            keys.append((skind, idx, mouth))
+                            out.append(mv)
+            elif isinstance(item, dict) and kind in item:
+                keys.append((skind, idx))
+                out.append(item)
+        return keys, out
+
+    def _ed_motion_targets(self, kind):
+        """(stale_key, [dicts]) the Orbit / Path speed box edits.
+        With several items selected: every selected item that
+        has that motion. With at most one selected: the
+        motion-armed object, exactly as before - the Orbit and
+        Path tools arm an object without selecting it, and the
+        box has always edited that one."""
         ed = self.editor
-        if self._ed_box_stale("orbit",
-                              ("orbit", ed.get("motion_sel"))):
+        if ed is None:
+            return None, []
+        sel = ed.get("sel") or []
+        if len(sel) > 1:
+            keys, out = self._ed_collect_prop_targets(kind)
+            if out:
+                return (kind, tuple(keys)), out
+            return (kind, tuple(sel)), []
+        tgt = self._ed_motion_target(kind)
+        return (kind, ed.get("motion_sel")), \
+            ([tgt] if tgt is not None else [])
+
+    def _ed_speed_changed(self, kind, box, fmt, clamp):
+        """Commit a speed box to every target at once (one undo
+        step for the whole multi-apply), writing the clamped
+        value back even when it already matches: typing 9.9 over
+        a 1.50 orbit must not leave "9.9" in the box."""
+        key, targets = self._ed_motion_targets(kind)
+        if not targets:
+            return
+        if self._ed_box_stale(kind, key):
             self._ed_sync_speed_boxes()
             return
+        if self._ed_box_untouched(box, kind):
+            return
         try:
-            v = float(self.ed_orbit_spd.get())
+            v = float(box.get())
         except Exception:
             v = None
         if v is None or not math.isfinite(v):
             # not a number, or inf/nan: put the real value back
             # right away instead of leaving the bad text until
             # focus leaves (same pattern as the Size box)
-            self._box_set_text(self.ed_orbit_spd, "orbit",
-                               "%.2f" % tgt["orbit"]["speed"])
+            self._box_set_text(box, kind,
+                               fmt % targets[0][kind]["speed"])
             return
-        new = _clamp_orbit_speed(v)
-        if tgt["orbit"]["speed"] != new:
+        new = clamp(v)
+        if any(t[kind]["speed"] != new for t in targets):
             self.ed_push_undo()
-            tgt["orbit"]["speed"] = new
+            for t in targets:
+                t[kind]["speed"] = new
         self.ed_dirty = True
-        # always write the clamped value back, even when it
-        # already equals the stored speed: typing 9.9 over a
-        # 1.50 orbit must not leave "9.9" in the box
-        self._box_set_text(self.ed_orbit_spd, "orbit", "%.2f" % new)
+        self._box_set_text(box, kind, fmt % new)
+
+    def _ed_orbit_spd_changed(self):
+        self._ed_speed_changed("orbit", self.ed_orbit_spd,
+                               "%.2f", _clamp_orbit_speed)
 
     def _ed_path_spd_changed(self):
-        tgt = self._ed_motion_target("path")
-        if tgt is None:
-            return
-        ed = self.editor
-        if self._ed_box_stale("path",
-                              ("path", ed.get("motion_sel"))):
-            self._ed_sync_speed_boxes()
-            return
-        try:
-            v = float(self.ed_path_spd.get())
-        except Exception:
-            v = None
-        if v is None or not math.isfinite(v):
-            self._box_set_text(self.ed_path_spd, "path",
-                               "%.1f" % tgt["path"]["speed"])
-            return
-        new = _clamp_path_speed(v)
-        if tgt["path"]["speed"] != new:
-            self.ed_push_undo()
-            tgt["path"]["speed"] = new
-        self.ed_dirty = True
-        # always write the clamped value back (see orbit above)
-        self._box_set_text(self.ed_path_spd, "path", "%.1f" % new)
+        self._ed_speed_changed("path", self.ed_path_spd,
+                               "%.1f", _clamp_path_speed)
 
     def _ed_commit_speed_boxes(self):
         """Write both speed boxes and the pulse box into the editor
@@ -9072,19 +9122,21 @@ class OrbitalGame:
         """Show the selected motion's speeds in the boxes (called on
         every editor redraw). A box with no target is greyed out
         and blank; a box the user is typing in is left alone -
-        but only while it still belongs to the current target: a
+        but only while it still belongs to the current targets: a
         click that changed the selection makes the recorded key
-        stale, and the box is re-synced to the new target even
+        stale, and the box is re-synced to the new targets even
         though it still has focus (clicking the canvas never moves
         focus out of a box, so a plain focus check would leave
-        the old selection's text sitting there forever)."""
+        the old selection's text sitting there forever). With
+        several items selected the box shows the first selected
+        item that has the motion (the primary when it does) and
+        committing applies to all of them."""
         ed = self.editor
         for kind, box in (("orbit", self.ed_orbit_spd),
                           ("path", self.ed_path_spd)):
-            key = (kind, ed.get("motion_sel")) if ed is not None \
-                else None
-            tgt = self._ed_motion_target(kind)
-            if tgt is None:
+            key, targets = self._ed_motion_targets(kind) \
+                if ed is not None else (None, [])
+            if not targets:
                 if self.root.focus_get() is box \
                         and self._ed_box_synced.get(kind) == key:
                     box.config(state="disabled")
@@ -9099,7 +9151,7 @@ class OrbitalGame:
                     and self._ed_box_synced.get(kind) == key:
                 continue   # don't fight the user's typing
             self._ed_box_synced[kind] = key
-            val = tgt[kind]["speed"]
+            val = targets[0][kind]["speed"]
             text = ("%.2f" % val) if kind == "orbit" \
                 else ("%.1f" % val)
             try:
@@ -9167,14 +9219,33 @@ class OrbitalGame:
                                 return mv
         return self._ed_motion_target("pulse")
 
-    def _ed_pulse_changed(self):
-        tgt = self._ed_pulse_target()
-        if tgt is None:
-            return
+    def _ed_pulse_targets(self):
+        """(stale_key, [dicts]) the Pulse box edits. With several
+        items selected: every selected item that has a pulse
+        (each pulsed wormhole mouth included). With at most one
+        selected: the old single target - the selected object
+        when it has a pulse, else the motion-armed one."""
         ed = self.editor
-        if self._ed_box_stale(
-                "pulse", (tuple(ed.get("sel") or []), ed.get("motion_sel"))):
+        if ed is None:
+            return None, []
+        sel = ed.get("sel") or []
+        if len(sel) > 1:
+            keys, out = self._ed_collect_prop_targets("pulse")
+            if out:
+                return tuple(keys), out
+            return tuple(sel), []
+        tgt = self._ed_pulse_target()
+        key = (tuple(sel), ed.get("motion_sel"))
+        return key, ([tgt] if tgt is not None else [])
+
+    def _ed_pulse_changed(self):
+        key, targets = self._ed_pulse_targets()
+        if not targets:
+            return
+        if self._ed_box_stale("pulse", key):
             self._ed_sync_pulse_box()
+            return
+        if self._ed_box_untouched(self.ed_pulse, "pulse"):
             return
         try:
             v = float(self.ed_pulse.get())
@@ -9182,15 +9253,18 @@ class OrbitalGame:
             v = None
         if v is None or not math.isfinite(v):
             self._box_set_text(self.ed_pulse, "pulse",
-                               "%g" % tgt["pulse"]["period"])
+                               "%g" % targets[0]["pulse"]["period"])
             return
         new = round(max(1.0, min(30.0, v)), 1)
-        pu = tgt["pulse"]
-        if pu["period"] != new:
+        if any(t["pulse"]["period"] != new for t in targets):
+            # one undo step for the whole multi-apply; each item
+            # keeps its own on-time/phase, clamped to the cycle
             self.ed_push_undo()
-            pu["period"] = new
-            if pu["on"] > new:
-                pu["on"] = new   # the on-time never exceeds the cycle
+            for t in targets:
+                pu = t["pulse"]
+                pu["period"] = new
+                if pu["on"] > new:
+                    pu["on"] = new   # on-time never exceeds cycle
         self.ed_dirty = True
         # always write the clamped value back (see orbit above)
         self._box_set_text(self.ed_pulse, "pulse", "%g" % new)
@@ -9201,12 +9275,11 @@ class OrbitalGame:
         UI rebuilds). No pulsed object: greyed out and blank; a
         box the user is typing in is left alone, unless its
         recorded key went stale (selection changed - see
-        _ed_sync_speed_boxes)."""
-        ed = self.editor
-        key = (tuple(ed.get("sel") or []), ed.get("motion_sel")) \
-            if ed is not None else None
-        tgt = self._ed_pulse_target()
-        if tgt is None:
+        _ed_sync_speed_boxes). With several items selected the
+        box shows the first selected item that has a pulse and
+        committing applies to all of them."""
+        key, targets = self._ed_pulse_targets()
+        if not targets:
             self.ed_pulse.config(state="normal")
             if self.root.focus_get() is not self.ed_pulse \
                     or self._ed_box_synced.get("pulse") != key:
@@ -9219,7 +9292,7 @@ class OrbitalGame:
                 and self._ed_box_synced.get("pulse") == key:
             return   # don't fight the user's typing
         self._ed_box_synced["pulse"] = key
-        val = tgt["pulse"]["period"]
+        val = targets[0]["pulse"]["period"]
         try:
             cur = float(self.ed_pulse.get())
         except Exception:
@@ -9229,28 +9302,24 @@ class OrbitalGame:
         else:
             self._box_committed["pulse"] = "%g" % val
 
-    def _ed_size_target(self):
-        """The selected object the Size box edits: a pad, dock,
-        core, fuel canister, wormhole or planet (a barrier, or
-        nothing, has no size). Returns (kind, idx, lo, hi,
-        default) or None."""
+    def _ed_size_target_for(self, kind, idx):
+        """The Size target tuple (kind, idx, lo, hi, default) for
+        one selected item, or None when it has no size (a
+        barrier) or the selection is stale."""
         ed = self.editor
-        if ed is None:
-            return None
-        sel = self._ed_primary_sel()
-        if sel is None:
-            return None
-        kind, idx = sel
-        if not isinstance(idx, int):
+        if ed is None or not isinstance(idx, int):
             return None
         if kind == "start" and 0 <= idx < len(ed["starts"]):
             return ("start", idx, PAD_R_MIN, PAD_R_MAX, PAD_RADIUS)
         if kind == "target" and 0 <= idx < len(ed["targets"]):
-            return ("target", idx, DOCK_R_MIN, DOCK_R_MAX, DOCK_RADIUS)
+            return ("target", idx, DOCK_R_MIN, DOCK_R_MAX,
+                    DOCK_RADIUS)
         if kind == "core" and 0 <= idx < len(ed["cores"]):
-            return ("core", idx, CORE_R_MIN, CORE_R_MAX, CORE_RADIUS)
+            return ("core", idx, CORE_R_MIN, CORE_R_MAX,
+                    CORE_RADIUS)
         if kind == "fuel" and 0 <= idx < len(ed["fuel"]):
-            return ("fuel", idx, FUEL_R_MIN, FUEL_R_MAX, FUEL_RADIUS)
+            return ("fuel", idx, FUEL_R_MIN, FUEL_R_MAX,
+                    FUEL_RADIUS)
         if kind == "wormhole" and 0 <= idx < len(ed["wormholes"]):
             return ("wormhole", idx, WORMHOLE_R_MIN, WORMHOLE_R_MAX,
                     WORMHOLE_RADIUS)
@@ -9258,6 +9327,23 @@ class OrbitalGame:
             return ("planet", idx, PLANET_R_MIN, PLANET_R_MAX,
                     planet_true_r(ed["planets"][idx]))
         return None
+
+    def _ed_size_targets(self):
+        """Every selected object the Size box edits, in selection
+        order: pads, docks, cores, fuel canisters, wormholes and
+        planets (barriers have no size). The first one - the
+        primary when it has a size - is what the box shows."""
+        out = []
+        for kind, idx, _item in self._ed_selections():
+            tgt = self._ed_size_target_for(kind, idx)
+            if tgt is not None:
+                out.append(tgt)
+        return out
+
+    def _ed_size_target(self):
+        """The first selected object the Size box edits, or None."""
+        targets = self._ed_size_targets()
+        return targets[0] if targets else None
 
     def _ed_size_get(self, tgt):
         """The current radius of the Size target."""
@@ -9305,12 +9391,16 @@ class OrbitalGame:
                                          ed["wormholes"][idx]))
 
     def _ed_size_changed(self):
-        tgt = self._ed_size_target()
-        if tgt is None:
+        targets = self._ed_size_targets()
+        if not targets:
             return
-        if self._ed_box_stale("size", (tgt[0], tgt[1])):
+        key = tuple((t[0], t[1]) for t in targets)
+        if self._ed_box_stale("size", key):
             self._ed_sync_size_box()
             return
+        if self._ed_box_untouched(self.ed_size, "size"):
+            return
+        tgt = targets[0]
         try:
             v = float(self.ed_size.get())
         except Exception:
@@ -9324,24 +9414,30 @@ class OrbitalGame:
             self._box_set_text(self.ed_size, "size",
                                "%g" % self._ed_size_get(tgt))
             return
-        lo, hi, default = tgt[2], tgt[3], tgt[4]
-        new = _clamp_r(v, lo, hi, default)
         # the box shows "%g" of the true radius, so a value nobody
         # touched parses back to the displayed figure, not the exact
         # float (a shaped planet's true radius is the bounding radius
         # of its 2-decimal offsets, e.g. 30.01666 shown as 30.0167).
-        # Only resize when the clamped value differs from what the
-        # box displays - otherwise every save/playtest would
-        # "correct" the planet and re-round its vertices.
-        shown = float("%g" % self._ed_size_get(tgt))
-        if new == shown:
+        # Only resize an item when its clamped value differs from
+        # what its radius displays as - otherwise every
+        # save/playtest would "correct" it and re-round its
+        # vertices. Each kind clamps to its own bounds.
+        plan = []
+        for t in targets:
+            new = _clamp_r(v, t[2], t[3], t[4])
+            shown = float("%g" % self._ed_size_get(t))
+            if new != shown:
+                plan.append((t, new))
+        if not plan:
             # no resize, but the box still has to show the clamped
             # value: typing 100 over a planet already at r=100
             # must not leave "100" (or "1000") sitting there
+            new = _clamp_r(v, tgt[2], tgt[3], tgt[4])
             self._box_set_text(self.ed_size, "size", "%g" % new)
             return
-        self.ed_push_undo()
-        self._ed_size_set(tgt, new)
+        self.ed_push_undo()   # one step for the whole multi-apply
+        for t, new in plan:
+            self._ed_size_set(t, new)
         self.ed_dirty = True
         # write back the true radius, not the typed one: a shaped
         # planet's bounding radius re-rounds a hair off the typed
@@ -9355,9 +9451,12 @@ class OrbitalGame:
         (called on every editor redraw, like the speed boxes).
         No size target: greyed out and blank; a box the user is
         typing in is left alone, unless its recorded key went
-        stale (selection changed - see _ed_sync_speed_boxes)."""
-        tgt = self._ed_size_target()
-        if tgt is None:
+        stale (selection changed - see _ed_sync_speed_boxes).
+        With several items selected the box shows the first
+        selected item that has a size and committing applies to
+        all of them, each clamped to its own kind bounds."""
+        targets = self._ed_size_targets()
+        if not targets:
             self.ed_size.config(state="normal")
             if self.root.focus_get() is not self.ed_size \
                     or self._ed_box_synced.get("size") is not None:
@@ -9365,11 +9464,13 @@ class OrbitalGame:
             self.ed_size.config(state="disabled")
             self._ed_box_synced["size"] = None
             return
+        tgt = targets[0]
+        key = tuple((t[0], t[1]) for t in targets)
         self.ed_size.config(state="normal")
         if self.root.focus_get() is self.ed_size \
-                and self._ed_box_synced.get("size") == (tgt[0], tgt[1]):
+                and self._ed_box_synced.get("size") == key:
             return   # don't fight the user's typing
-        self._ed_box_synced["size"] = (tgt[0], tgt[1])
+        self._ed_box_synced["size"] = key
         val = self._ed_size_get(tgt)
         try:
             cur = float(self.ed_size.get())
@@ -9380,37 +9481,45 @@ class OrbitalGame:
         else:
             self._box_committed["size"] = "%g" % val
 
-    def _ed_mass_target(self):
-        """The selected planet the Mass box edits, or None: only
-        a planet (round or shaped) has a mass."""
+    def _ed_mass_targets(self):
+        """The indices of every selected planet, in selection
+        order: only a planet (round or shaped) has a mass. The
+        first one - the primary when it is a planet - is what
+        the box shows."""
         ed = self.editor
         if ed is None:
-            return None
-        sel = self._ed_primary_sel()
-        if sel is None or sel[0] != "planet":
-            return None
-        idx = sel[1]
-        if not isinstance(idx, int) or not 0 <= idx < len(ed["planets"]):
-            return None
-        return idx
+            return []
+        return [idx for kind, idx, _item in self._ed_selections()
+                if kind == "planet" and isinstance(idx, int)
+                and 0 <= idx < len(ed["planets"])]
+
+    def _ed_mass_target(self):
+        """The first selected planet the Mass box edits, or None."""
+        targets = self._ed_mass_targets()
+        return targets[0] if targets else None
 
     def _ed_mass_get(self, idx):
         """The selected planet's current mass multiplier."""
         return planet_mass(self.editor["planets"][idx])
 
     def _ed_mass_changed(self):
-        """Commit the Mass box: clamp out-of-range values into
-        0.1..10.0 and store the setting on the planet, or reset
-        the box to the current value on unparseable/non-finite
-        input (same pattern as the Size box - inf/nan are
-        rejected, not silently defaulted). Back to 1.0 drops the
-        "mass" key, so the planet reads as a normal one."""
-        idx = self._ed_mass_target()
-        if idx is None:
+        """Commit the Mass box to every selected planet at once
+        (one undo step): clamp out-of-range values into
+        0.1..10.0 and store the setting, or reset the box to
+        the current value on unparseable/non-finite input (same
+        pattern as the Size box - inf/nan are rejected, not
+        silently defaulted). Back to 1.0 drops the "mass" key,
+        so the planet reads as a normal one."""
+        targets = self._ed_mass_targets()
+        if not targets:
             return
-        if self._ed_box_stale("mass", ("planet", idx)):
+        key = tuple(("planet", i) for i in targets)
+        if self._ed_box_stale("mass", key):
             self._ed_sync_mass_box()
             return
+        if self._ed_box_untouched(self.ed_mass, "mass"):
+            return
+        idx = targets[0]
         try:
             v = float(self.ed_mass.get())
         except Exception:
@@ -9420,30 +9529,33 @@ class OrbitalGame:
                                "%.2f" % self._ed_mass_get(idx))
             return
         new = round(_clamp_r(v, MASS_MIN, MASS_MAX, MASS_DEFAULT), 2)
-        shown = float("%.2f" % self._ed_mass_get(idx))
-        if new == shown:
+        if all(new == float("%.2f" % self._ed_mass_get(i))
+               for i in targets):
             # no change, but the box still has to show the clamped
             # value: typing 11 over a planet already at mass 10.0
             # must not leave "11" in the box
             self._box_set_text(self.ed_mass, "mass", "%.2f" % new)
             return
-        self.ed_push_undo()
-        if new == MASS_DEFAULT:
-            self.editor["planets"][idx].pop("mass", None)
-        else:
-            self.editor["planets"][idx]["mass"] = new
+        self.ed_push_undo()   # one step for the whole multi-apply
+        for i in targets:
+            if new == MASS_DEFAULT:
+                self.editor["planets"][i].pop("mass", None)
+            else:
+                self.editor["planets"][i]["mass"] = new
         self.ed_dirty = True
         self._box_set_text(self.ed_mass, "mass", "%.2f" % new)
 
     def _ed_sync_mass_box(self):
         """Show the selected planet's mass in the Mass box
         (called on every editor redraw, like the Size box).
-        No planet selected: greyed out and blank; a box the
+        Enabled whenever at least one planet is in the
+        selection, showing the first selected planet's mass;
+        no planet selected: greyed out and blank. A box the
         user is typing in is left alone, unless its recorded
         key went stale (selection changed - see
         _ed_sync_speed_boxes)."""
-        idx = self._ed_mass_target()
-        if idx is None:
+        targets = self._ed_mass_targets()
+        if not targets:
             self.ed_mass.config(state="normal")
             if self.root.focus_get() is not self.ed_mass \
                     or self._ed_box_synced.get("mass") is not None:
@@ -9451,11 +9563,13 @@ class OrbitalGame:
             self.ed_mass.config(state="disabled")
             self._ed_box_synced["mass"] = None
             return
+        idx = targets[0]
+        key = tuple(("planet", i) for i in targets)
         self.ed_mass.config(state="normal")
         if self.root.focus_get() is self.ed_mass \
-                and self._ed_box_synced.get("mass") == ("planet", idx):
+                and self._ed_box_synced.get("mass") == key:
             return   # don't fight the user's typing
-        self._ed_box_synced["mass"] = ("planet", idx)
+        self._ed_box_synced["mass"] = key
         val = self._ed_mass_get(idx)
         try:
             cur = float(self.ed_mass.get())
@@ -12220,6 +12334,64 @@ class OrbitalGame:
             return True
         return False
 
+    def _ed_wheel_hover(self, gx, gy):
+        """The item under the wheel as (kind, idx), or None, in
+        the wheel's own hit order: pads, docks, cores, fuel and
+        wormhole mouths before planets (a resizable object inside
+        a planet still takes the wheel), barriers last."""
+        ed = self.editor
+        for key, lst, get_r in (("start", ed["starts"], pad_r),
+                                ("target", ed["targets"], dock_r)):
+            for mi, mv in enumerate(lst):
+                mx, my = mover_xy(mv)
+                if math.hypot(gx - mx, gy - my) <= get_r(mv) + 4:
+                    return (key, mi)
+        for key, lst, get_r in (("core", ed["cores"], core_r),
+                                ("fuel", ed["fuel"], fuel_r)):
+            for mi, entry in enumerate(lst):
+                ex, ey = _pickup_pos(entry, 0.0)
+                if math.hypot(gx - ex, gy - ey) <= max(14,
+                                                       get_r(entry)):
+                    return (key, mi)
+        for wi, w in enumerate(ed["wormholes"]):
+            ax, ay, bx, by = _wormhole_base(w)
+            wr = max(20, wormhole_r(w) + 3)
+            if math.hypot(gx - ax, gy - ay) <= wr \
+                    or math.hypot(gx - bx, gy - by) <= wr:
+                return ("wormhole", wi)
+        for i, p in enumerate(ed["planets"]):
+            if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 6:
+                return ("planet", i)
+        for i, b in enumerate(ed["barriers"]):
+            if point_in_polygon(gx, gy, _barrier_poly(b)):
+                return ("barrier", i)
+        return None
+
+    def _ed_wheel_resize_selection(self, gx, gy, direction,
+                                   shift=False):
+        """Sel-tool wheel over one of several selected items:
+        resize every selected resizable item by the same delta
+        (2 px a turn, Shift = 10 px), each clamped to its own
+        kind bounds, keeping the whole selection. Returns True
+        when it handled the wheel. A single selection, a hover
+        outside the selection, or a selection with nothing
+        resizable falls through to the old single-item wheel."""
+        ed = self.editor
+        sel = ed.get("sel") or []
+        if len(sel) <= 1:
+            return False
+        hover = self._ed_wheel_hover(gx, gy)
+        if hover is None or hover not in sel:
+            return False
+        targets = self._ed_size_targets()
+        if not targets:
+            return False
+        delta = direction * (10 if shift else 2)
+        for tgt in targets:
+            self._ed_size_set(tgt, self._ed_size_get(tgt) + delta)
+        self.ed_dirty = True
+        return True
+
     def _ed_wheel_inner(self, gx, gy, direction, shift=False):
         ed = self.editor
         if ed is None:
@@ -12234,6 +12406,12 @@ class OrbitalGame:
             self._ed_rotate_at(gx, gy, deg)
             return
         if self.ed_tool.get() == "select":
+            # wheel over one of several selected items resizes
+            # every selected resizable item by the same delta,
+            # keeping the selection (one undo step via ed_wheel)
+            if self._ed_wheel_resize_selection(gx, gy, direction,
+                                               shift):
+                return
             # a resizable object under the wheel takes it first, even
             # when it sits inside a planet: the planet hit-test below
             # used to swallow the wheel (and the resize block was
@@ -13112,9 +13290,11 @@ def _cores_on_detour(pts_b, planets, start, station, pts_a, fracs,
         if any(math.hypot(x - px, y - py) < r + 26
                for (px, py, r) in planets):
             return None
-        if math.hypot(x - start[0], y - start[1]) < 60:
-            return None
-        if math.hypot(x - station[0], y - station[1]) < 46:
+        if math.hypot(x - round(start[0]),
+                      y - round(start[1])) < 61:
+            return None   # 61, not 60: stored coords are rounded,
+                          # and rounding must not shave it under 60
+        if math.hypot(x - station[0], y - station[1]) < 47:
             return None
         if _near_wormhole(x, y, wormholes):
             return None
@@ -13350,16 +13530,22 @@ def _random_pickups(rng, specs, start, station, cores, lvx, lvy,
     return out_cores, fuel
 
 
-def _fallback_core_ok(x, y, planets, wormholes, placed=()):
+def _fallback_core_ok(x, y, planets, wormholes, placed=(), start=None):
     """Fallback-core fairness: in bounds, clear of wormhole
-    mouths, >= r+26 from every planet (the same planet-distance
-    rule _cores_on_detour enforces), and clear of cores already
-    placed."""
+    mouths, >= r+26 from every planet and >= 60 from the start
+    (the same rules _cores_on_detour enforces), and clear of
+    cores already placed. Checks run on the rounded coords that
+    get stored, with 1 px of margin on the start rule so rounding
+    the start cannot shave a core under 60 px."""
+    x, y = round(x), round(y)
     if not (34 <= x <= WIDTH - 34 and 34 <= y <= HEIGHT - 34):
+        return False
+    if start is not None and math.hypot(x - round(start[0]),
+                                        y - round(start[1])) < 61:
         return False
     if _near_wormhole(x, y, wormholes):
         return False
-    if any(math.hypot(x - px, py - py) < r + 26
+    if any(math.hypot(x - px, y - py) < r + 26
            for (px, py, r) in planets):
         return False
     return all(math.hypot(x - qx, y - qy) >= 25
@@ -13478,7 +13664,8 @@ def generate_random_level():
                 j0 = int(si * frac)
                 cx, cy = pts[j0]
                 if not _fallback_core_ok(cx, cy, planets_t0,
-                                         wormholes, cores):
+                                         wormholes, cores,
+                                         start=start):
                     # nudge along the verified flight path to
                     # the nearest point that is clear of the
                     # planets (the same r+26 rule the detour
@@ -13491,7 +13678,8 @@ def generate_random_level():
                                 nx, ny = pts[j]
                                 if _fallback_core_ok(
                                         nx, ny, planets_t0,
-                                        wormholes, cores):
+                                        wormholes, cores,
+                                        start=start):
                                     cx, cy = nx, ny
                                     moved = True
                                     break
