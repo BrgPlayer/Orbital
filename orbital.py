@@ -53,6 +53,152 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox
 
+# App icon (64x64 PNG, base64): blue planet, orbit ring, probe and
+# gold station. Embedded so the window icon needs no external file.
+ICON_PNG_B64 = (
+    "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"
+    "ILDS6XQ0PgAAAABJRU5ErkJggg=="
+)
+
 # ----------------------------------------------------------------------
 # CONFIG - same numbers as the web edition
 # ----------------------------------------------------------------------
@@ -799,21 +945,24 @@ def point_in_barriers(x, y, barriers):
     return any(point_in_polygon(x, y, pts) for pts in barriers)
 
 
+def _ed_planet_covers(p, gx, gy):
+    """True when the point sits inside this planet's crash radius
+    (radius + CRASH_PAD; shaped planets test against the polygon
+    itself) - the spot a pad or dock refuses."""
+    if p.get("shape"):
+        pts = shape_abs_points(p["x"], p["y"], p["shape"])
+        return point_in_polygon(gx, gy, pts) or \
+            dist_to_poly(gx, gy, pts) < CRASH_PAD
+    return math.hypot(gx - p["x"], gy - p["y"]) < p["r"] + CRASH_PAD
+
+
 def _ed_on_planet(ed, gx, gy):
     """True when the point sits inside a planet's crash radius
     (radius + CRASH_PAD, the same rule check_hit uses): the pad
     and the dock both refuse such a spot, or the ship would crash
     the instant it launched / could never dock there. Shaped
     planets test against the polygon itself."""
-    for p in ed["planets"]:
-        if p.get("shape"):
-            pts = shape_abs_points(p["x"], p["y"], p["shape"])
-            if point_in_polygon(gx, gy, pts) or \
-                    dist_to_poly(gx, gy, pts) < CRASH_PAD:
-                return True
-        elif math.hypot(gx - p["x"], gy - p["y"]) < p["r"] + CRASH_PAD:
-            return True
-    return False
+    return any(_ed_planet_covers(p, gx, gy) for p in ed["planets"])
 
 
 def _clip_halfplane(pts, ax, ay, bx, by):
@@ -989,9 +1138,10 @@ def polygon_is_simple(pts):
 def erase_from_barriers(barriers, clip):
     """Subtract `clip` (a rectangle [x0, y0, x1, y1] or a polygon
     list of points) from every barrier polygon. Returns the new
-    list of polygons. A moving barrier's pieces keep its motion -
-    the wall was cut, not stopped, so the pieces still ride the
-    same orbit or path."""
+    list of polygons. A moving barrier's pieces keep its motion
+    and pulse - the wall was cut, not stopped, so the pieces
+    still ride the same orbit or path and blink on the same
+    cycle."""
     if isinstance(clip, tuple) and len(clip) == 4 and \
             all(isinstance(v, (int, float)) for v in clip):
         clips = [[clip[0], clip[1]], [clip[2], clip[1]],
@@ -1016,14 +1166,19 @@ def erase_from_barriers(barriers, clip):
                 pieces = nxt
                 if not pieces:
                     break
-            motion = {k: entry[k] for k in ("orbit", "path")
+            motion = {k: entry[k] for k in ("orbit", "path", "pulse")
                       if k in entry}
             if entry.get("label"):
                 # a cut wall keeps its name on every piece, the
                 # same way the pieces keep its motion
                 motion["label"] = str(entry["label"])[:18]
             for piece in pieces:
-                out.append({"poly": piece, **motion} if motion else piece)
+                # each piece gets its OWN copy of the motion /
+                # pulse dicts: sharing them would make an orbit
+                # speed edit (or a drag shifting the orbit centre)
+                # on one piece silently change every other piece
+                out.append({"poly": piece, **copy.deepcopy(motion)}
+                           if motion else piece)
             continue
         pieces = [entry]
         for clp in clips:
@@ -7059,7 +7214,7 @@ class OrbitalGame:
             "drag_x": None, "drag_y": None,
             "drag_mouth": None,
             "marquee": None, "marquee_add": False,
-            "_drag_undo_pushed": False,
+            "_drag_before": None,
             "orbit_next": None, "path_next": None,
             "orbit_mover": None, "path_mover": None,
             "orbit_barrier": None, "path_barrier": None,
@@ -8812,6 +8967,10 @@ class OrbitalGame:
         ed = self.editor
         if ed is None or not ed["cores"]:
             return
+        if not ed.get("core_order", False) and all(
+                isinstance(c, dict) and c.get("numbered") == i + 1
+                for i, c in enumerate(ed["cores"])):
+            return   # already numbered 1..N: no change, no undo step
         self.ed_push_undo()
         ed["core_order"] = False
         for i, entry in enumerate(ed["cores"]):
@@ -9780,7 +9939,7 @@ class OrbitalGame:
         ed["marquee"] = None
         ed["marquee_add"] = False
         for key in ("worm_next", "orbit_next", "path_next",
-                    "_drag_undo_pushed", "drag_x", "drag_y",
+                    "_drag_before", "drag_x", "drag_y",
                     "drag_mouth",
                     "orbit_mover", "path_mover", "orbit_barrier",
                     "path_barrier", "orbit_core", "path_core",
@@ -9817,6 +9976,21 @@ class OrbitalGame:
             if len(self._ed_undo) > 50:
                 self._ed_undo.pop(0)
             self._ed_redo.clear()
+
+    def _ed_flush_drag_undo(self):
+        """Settle a finished (or interrupted) drag's undo step:
+        push the snapshot taken at drag start, but only when the
+        drag actually changed the content. Called on release,
+        and before a new press or a tool switch drops the drag,
+        so a real drag change is never merged into the next
+        action's undo step."""
+        ed = self.editor
+        if ed is None:
+            return
+        before = ed.get("_drag_before")
+        if before is not None:
+            ed["_drag_before"] = None
+            self._ed_push_if_changed(before)
 
     def ed_undo(self):
         if self.mode != "editor" or self.editor is None:
@@ -9899,6 +10073,30 @@ class OrbitalGame:
                                      mx, my, deg)[0]
                 mv["x"], mv["y"] = round(nx, 1), round(ny, 1)
 
+    @staticmethod
+    def _ed_clamp_translation(pts):
+        """The one translation that brings every point of `pts`
+        inside the 960x600 field, (0, 0) when they already fit,
+        or None when the span is wider or taller than the field
+        and no shift can fit it. The rotate paths use it the way
+        the drag paths use _ed_clamp_item_to_field: the whole
+        item shifts as one, never collapsing at the edge."""
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        if max(xs) - min(xs) > WIDTH or max(ys) - min(ys) > HEIGHT:
+            return None
+        dx = 0
+        if min(xs) < 0:
+            dx = -min(xs)
+        elif max(xs) > WIDTH:
+            dx = WIDTH - max(xs)
+        dy = 0
+        if min(ys) < 0:
+            dy = -min(ys)
+        elif max(ys) > HEIGHT:
+            dy = HEIGHT - max(ys)
+        return (dx, dy)
+
     def _ed_rotate_at(self, gx, gy, deg):
         """Rotate a core/fuel icon around its own center without
         changing its position or orbit/path. Other rotatable objects
@@ -9926,7 +10124,21 @@ class OrbitalGame:
                 continue
             pts = shape_abs_points(pl["x"], pl["y"], pl["shape"])
             if point_in_polygon(gx, gy, pts):
-                pl["shape"] = rotate_poly(pl["shape"], 0, 0, deg)
+                # the rotated shape is clamped back into the
+                # field as one item (centre, orbit and path shift
+                # with it), like a drag; a shape whose span no
+                # longer fits is refused instead
+                new_shape = rotate_poly(pl["shape"], 0, 0, deg)
+                shift = self._ed_clamp_translation(
+                    shape_abs_points(pl["x"], pl["y"], new_shape))
+                if shift is None:
+                    self.message = ("That rotation wouldn't fit "
+                                    "in the field.")
+                    self.ed_dirty = True
+                    return True
+                pl["shape"] = new_shape
+                if shift != (0, 0):
+                    self._ed_shift_item("planet", pl, *shift)
                 ed["sel"] = [("planet", i)]
                 self.ed_dirty = True
                 return True
@@ -9935,10 +10147,20 @@ class OrbitalGame:
             if point_in_polygon(gx, gy, pts):
                 cx, cy = barrier_centroid(pts)
                 new_pts = rotate_poly(pts, cx, cy, deg)
+                shift = self._ed_clamp_translation(new_pts)
+                if shift is None:
+                    self.message = ("That rotation wouldn't fit "
+                                    "in the field.")
+                    self.ed_dirty = True
+                    return True
                 if isinstance(poly, dict):
                     poly["poly"] = new_pts
+                    entry = poly
                 else:
                     ed["barriers"][bi] = new_pts
+                    entry = new_pts
+                if shift != (0, 0):
+                    self._ed_shift_item("barrier", entry, *shift)
                 ed["sel"] = [("barrier", bi)]
                 self.ed_dirty = True
                 return True
@@ -9947,7 +10169,17 @@ class OrbitalGame:
             wr = max(20, wormhole_r(w) + 3)
             if math.hypot(gx - ax, gy - ay) <= wr or \
                     math.hypot(gx - bx, gy - by) <= wr:
-                self._ed_rotate_wormhole(ed, wi, deg)
+                # rotate a copy, clamp the pair into the field as
+                # one item, and only then commit it - a pair whose
+                # span no longer fits keeps its old rotation
+                w2 = copy.deepcopy(w)
+                self._ed_rotate_wormhole({"wormholes": [w2]}, 0, deg)
+                if not self._ed_clamp_item_to_field("wormhole", w2):
+                    self.message = ("That rotation wouldn't fit "
+                                    "in the field.")
+                    self.ed_dirty = True
+                    return True
+                ed["wormholes"][wi] = w2
                 ed["sel"] = [("wormhole", wi)]
                 self.ed_dirty = True
                 return True
@@ -9960,7 +10192,19 @@ class OrbitalGame:
                 if math.hypot(gx - mx, gy - my) > rad:
                     continue
                 if "orbit" in mv or "path" in mv:
-                    self._ed_rotate_mover(mv, deg)
+                    # a rotated path is clamped back into the
+                    # field as one item; an orbit only advances
+                    # its phase, and orbits may swing off the
+                    # field by design, so it is left alone
+                    mv2 = copy.deepcopy(mv)
+                    self._ed_rotate_mover(mv2, deg)
+                    if "path" in mv2 and not \
+                            self._ed_clamp_item_to_field(key, mv2):
+                        self.message = ("That rotation wouldn't fit "
+                                        "in the field.")
+                        self.ed_dirty = True
+                        return True
+                    lst[i] = mv2
                     ed["sel"] = [(key, i)]
                     self.ed_dirty = True
                     return True
@@ -9971,7 +10215,15 @@ class OrbitalGame:
             if math.hypot(gx - pl["x"], gy - pl["y"]) > pl["r"]:
                 continue
             if "orbit" in pl or "path" in pl:
-                self._ed_rotate_mover(pl, deg)
+                pl2 = copy.deepcopy(pl)
+                self._ed_rotate_mover(pl2, deg)
+                if "path" in pl2 and not \
+                        self._ed_clamp_item_to_field("planet", pl2):
+                    self.message = ("That rotation wouldn't fit "
+                                    "in the field.")
+                    self.ed_dirty = True
+                    return True
+                ed["planets"][i] = pl2
                 ed["sel"] = [("planet", i)]
                 self.ed_dirty = True
                 return True
@@ -10000,6 +10252,7 @@ class OrbitalGame:
         went stale, which is exactly a selection change."""
         if self.editor is None:
             return
+        self._ed_flush_drag_undo()
         self._ed_commit_all_boxes()
         before = self._ed_snapshot()
         self._ed_press_inner(gx, gy, shift)
@@ -10033,9 +10286,13 @@ class OrbitalGame:
                     if (kind, idx) in ed["sel"]:
                         ed["sel"] = [s for s in ed["sel"]
                                      if s != (kind, idx)]
-                        if ed.get("motion_sel") == \
-                                self._ed_motion_sel_for(kind, idx,
-                                                        mouth):
+                        # the motion target follows the item, not
+                        # the clicked mouth: toggling a wormhole
+                        # off by its other mouth must still drop
+                        # the stale target, or the speed boxes keep
+                        # editing a deselected wormhole
+                        if self._ed_motion_sel_item(
+                                ed.get("motion_sel")) == (kind, idx):
                             prim = self._ed_primary_sel()
                             ed["motion_sel"] = (
                                 self._ed_motion_sel_for(*prim)
@@ -11203,6 +11460,7 @@ class OrbitalGame:
             return
         elif cur != prev:
             self._ed_prev_tool = cur
+            self._ed_flush_drag_undo()
             ed["sel"] = []
             ed["motion_sel"] = None
             ed["drag"] = None
@@ -11266,19 +11524,20 @@ class OrbitalGame:
             return
         if ed["drag"] is None:
             return
-        if not ed.get("_drag_undo_pushed"):
-            # a drag pushes once, here at drag start, not once per
-            # drag event - and a press that never becomes a drag
-            # pushes nothing, so undo never replays a no-op click
-            self.ed_push_undo()
-            ed["_drag_undo_pushed"] = True
+        if ed.get("_drag_before") is None:
+            # a drag is one undo step, but the snapshot is only
+            # pushed on release when the content actually
+            # changed (see _ed_flush_drag_undo): a zero-movement
+            # drag or a drag refused at every step pushes
+            # nothing, so undo never replays a no-op
+            ed["_drag_before"] = self._ed_snapshot()
         kind, didx = ed["drag"]
         gx = max(30.0, min(WIDTH - 30.0, gx))
         gy = max(30.0, min(HEIGHT - 30.0, gy))
         if len(ed.get("sel") or []) > 1:
             # a multi-selection drag shifts every selected item by
             # the pointer's move since the last drag event, one
-            # undo step for the whole drag (pushed above)
+            # undo step for the whole drag (snapshot above)
             if ed.get("drag_x") is None:
                 ed["drag_x"] = round(gx)
                 ed["drag_y"] = round(gy)
@@ -11292,7 +11551,13 @@ class OrbitalGame:
             self.ed_dirty = True
             return
         if kind == "planet":
-            p = ed["planets"][didx]
+            # Dragging a planet is refused over a pad or dock,
+            # the mirror of the pad/dock drag refusing a planet:
+            # the move is worked out on a copy and only committed
+            # when no pad/dock ends up inside the crash radius
+            if didx >= len(ed["planets"]):
+                return
+            p = copy.deepcopy(ed["planets"][didx])
             if "path" in p:
                 # Dragging a pathed planet moves its whole route.
                 dx, dy = gx - p["x"], gy - p["y"]
@@ -11313,6 +11578,11 @@ class OrbitalGame:
             else:
                 p["x"] = round(gx)
                 p["y"] = round(gy)
+            for mv in ed["starts"] + ed["targets"]:
+                mx, my = mover_xy(mv)
+                if _ed_planet_covers(p, mx, my):
+                    return
+            ed["planets"][didx] = p
         elif kind in ("start", "target"):
             # Dragging a pad/dock moves it (refused inside a barrier
             # or a planet's crash radius, like placing one). A moving
@@ -11341,10 +11611,14 @@ class OrbitalGame:
             else:
                 lst[didx] = {"x": round(gx), "y": round(gy)}
         elif kind in ("core", "fuel"):
+            # Dragging a core/fuel into a wormhole mouth's gap is
+            # refused, the same rule the Core/Fuel tools enforce:
+            # the move is worked out on a copy and only committed
+            # when the pickup keeps its clearance
             lst = ed["cores"] if kind == "core" else ed["fuel"]
             if didx >= len(lst):
                 return
-            entry = lst[didx]
+            entry = copy.deepcopy(lst[didx])
             if isinstance(entry, dict):
                 ox, oy = mover_xy(entry)
                 dx, dy = round(gx) - ox, round(gy) - oy
@@ -11361,7 +11635,13 @@ class OrbitalGame:
                          round(max(0.0, min(HEIGHT, qy + dy)))]
                         for (qx, qy) in entry["path"]["pts"]]
             else:
-                lst[didx] = [round(gx), round(gy)]
+                entry = [round(gx), round(gy)]
+            px, py = _pickup_pos(entry, 0.0)
+            r = core_r(entry) if kind == "core" else fuel_r(entry)
+            if _wormhole_pickup_need(px, py, ed["wormholes"],
+                                     r) is not None:
+                return
+            lst[didx] = entry
         elif kind == "barrier":
             # Dragging a barrier moves the whole polygon as one
             # unit. The shift is the pointer's move since the last
@@ -11369,7 +11649,10 @@ class OrbitalGame:
             # so the item never jumps under the cursor.
             # _ed_shift_item moves the orbit/path specs along with
             # the item, and the field clamp keeps the whole item
-            # inside 960x600.
+            # inside 960x600. A shift that would cover a pad or
+            # dock is refused (the same rule the barrier finishes
+            # enforce); the drag anchor still advances, so the
+            # barrier can slide back out the way it came.
             lst = ed["barriers"]
             if didx >= len(lst):
                 return
@@ -11380,8 +11663,15 @@ class OrbitalGame:
             dx = round(gx) - ed["drag_x"]
             dy = round(gy) - ed["drag_y"]
             if dx or dy:
-                self._ed_shift_item(kind, lst[didx], dx, dy)
-                self._ed_clamp_item_to_field(kind, lst[didx])
+                entry = copy.deepcopy(lst[didx])
+                self._ed_shift_item(kind, entry, dx, dy)
+                self._ed_clamp_item_to_field(kind, entry)
+                poly = _barrier_poly(entry)
+                covered = any(
+                    point_in_polygon(*mover_xy(mv), poly)
+                    for mv in ed["starts"] + ed["targets"])
+                if not covered:
+                    lst[didx] = entry
                 ed["drag_x"] = round(gx)
                 ed["drag_y"] = round(gy)
         elif kind == "wormhole":
@@ -11393,7 +11683,10 @@ class OrbitalGame:
             # Pulse tool does), so the unmoved mouth keeps its
             # exact coordinates; the conversion happens here,
             # inside the undoable drag step, so a press that never
-            # becomes a drag changes nothing.
+            # becomes a drag changes nothing. A shift that would
+            # put the mouth inside a core/fuel gap is refused,
+            # the mirror of the core/fuel drag rule; the drag
+            # anchor still advances either way.
             lst = ed["wormholes"]
             if didx >= len(lst):
                 return
@@ -11407,12 +11700,11 @@ class OrbitalGame:
             dx = round(gx) - ed["drag_x"]
             dy = round(gy) - ed["drag_y"]
             if dx or dy:
-                w = lst[didx]
+                w = copy.deepcopy(lst[didx])
                 if not isinstance(w, dict):
                     ax, ay, bx, by = _wormhole_base(w)
                     w = {"a": {"x": ax, "y": ay},
                          "b": {"x": bx, "y": by}}
-                    lst[didx] = w
                 mv = w[mouth]
                 if not isinstance(mv, dict):
                     ax, ay, bx, by = _wormhole_base(w)
@@ -11421,6 +11713,21 @@ class OrbitalGame:
                     w[mouth] = mv
                 self._ed_offset_mover(mv, dx, dy)
                 self._ed_clamp_mover_to_field(mv)
+                mx, my = mover_xy(mv)
+                wr = wormhole_r(w)
+                in_gap = False
+                for key, get_r in (("cores", core_r),
+                                   ("fuel", fuel_r)):
+                    for entry in ed[key]:
+                        ex, ey = _pickup_pos(entry, 0.0)
+                        if math.hypot(mx - ex, my - ey) \
+                                < wr + get_r(entry) + 5:
+                            in_gap = True
+                            break
+                    if in_gap:
+                        break
+                if not in_gap:
+                    lst[didx] = w
                 ed["drag_x"] = round(gx)
                 ed["drag_y"] = round(gy)
         else:
@@ -11433,20 +11740,36 @@ class OrbitalGame:
         follows the single-mouth rule (only its grabbed mouth
         moves); every other selected wormhole moves as a whole
         pair; barriers move whole, planets / pads / docks / cores
-        / fuel shift with their orbit or path. A pad or dock whose
-        new spot would sit inside a barrier or on a planet stays
-        put, like a single drag refusing that spot - the rest
-        still move."""
+        / fuel shift with their orbit or path. Every kind is
+        clamped into the field as one item, cores and pads
+        included - an unclamped core could be dragged off the
+        field and left unclickable.
+
+        Placement rules are checked against the FINAL positions
+        of everything, never mid-shift: a pad dragged together
+        with its planet keeps their relative geometry and is not
+        refused for crossing the planet's old spot, whatever the
+        selection order. An item whose final spot breaks a rule
+        (pad/dock inside a barrier or on a planet, core/fuel in
+        a wormhole mouth's gap - the same refusals the tools,
+        paste and single drags enforce) stays put while the rest
+        still move; when the covering item is the one that moved
+        and the covered one did not, the covering item stays
+        instead. Pre-existing violations between unmoved items
+        are left alone."""
         ed = self.editor
         lists = {"planet": ed["planets"], "start": ed["starts"],
                  "target": ed["targets"], "core": ed["cores"],
                  "fuel": ed["fuel"], "wormhole": ed["wormholes"],
                  "barrier": ed["barriers"]}
+        # phase 1: the proposed final item for every selected
+        # item, shifted and clamped on a deep copy
+        proposed = {}
         for kind, idx in list(ed.get("sel") or []):
             lst = lists.get(kind)
             if lst is None or idx >= len(lst):
                 continue
-            item = lst[idx]
+            item = copy.deepcopy(lst[idx])
             if kind == "wormhole" and (kind, idx) == grabbed:
                 mouth = ed.get("drag_mouth")
                 if mouth not in ("a", "b"):
@@ -11455,7 +11778,6 @@ class OrbitalGame:
                     ax, ay, bx, by = _wormhole_base(item)
                     item = {"a": {"x": ax, "y": ay},
                             "b": {"x": bx, "y": by}}
-                    lst[idx] = item
                 mv = item[mouth]
                 if not isinstance(mv, dict):
                     ax, ay, bx, by = _wormhole_base(item)
@@ -11464,36 +11786,102 @@ class OrbitalGame:
                     item[mouth] = mv
                 self._ed_offset_mover(mv, dx, dy)
                 self._ed_clamp_mover_to_field(mv)
-            elif kind == "wormhole":
-                # any other selected wormhole moves as a whole
-                # pair, both mouths by the same delta
+            else:
                 self._ed_shift_item(kind, item, dx, dy)
                 self._ed_clamp_item_to_field(kind, item)
-            elif kind in ("start", "target"):
-                x, y = mover_xy(item)
-                nx, ny = round(x) + dx, round(y) + dy
-                if point_in_barriers(nx, ny,
-                                     barriers_at(ed["barriers"], 0.0)) \
-                        or _ed_on_planet(ed, nx, ny):
-                    continue
-                self._ed_shift_item(kind, item, dx, dy)
-            elif kind == "planet":
-                self._ed_shift_item(kind, item, dx, dy)
-                self._ed_clamp_item_to_field(kind, item)
-            elif kind in ("core", "fuel"):
-                self._ed_shift_item(kind, item, dx, dy)
-            elif kind == "barrier":
-                self._ed_shift_item(kind, item, dx, dy)
-                self._ed_clamp_item_to_field(kind, item)
+            proposed[(kind, idx)] = item
+        # phase 2: placement validation against final positions.
+        # Reverting one item can expose another violation (a pad
+        # that stays put under a barrier that moved over its old
+        # spot), so re-check until a full pass reverts nothing;
+        # each pass reverts at most one item, so it terminates.
+        reverted = set()
+
+        def final_item(kind, i):
+            if (kind, i) in proposed and (kind, i) not in reverted:
+                return proposed[(kind, i)]
+            return lists[kind][i]
+
+        def moved(kind, i):
+            return (kind, i) in proposed \
+                and (kind, i) not in reverted
+
+        while True:
+            culprit = None
+            # pads/docks inside a barrier or on a planet
+            barrier_polys = barriers_at(
+                [final_item("barrier", j)
+                 for j in range(len(ed["barriers"]))], 0.0)
+            for kind in ("start", "target"):
+                for i in range(len(lists[kind])):
+                    x, y = mover_xy(final_item(kind, i))
+                    cover = None
+                    for j, poly in enumerate(barrier_polys):
+                        if point_in_polygon(x, y, poly):
+                            cover = ("barrier", j)
+                            break
+                    if cover is None:
+                        for j in range(len(ed["planets"])):
+                            if _ed_planet_covers(
+                                    final_item("planet", j), x, y):
+                                cover = ("planet", j)
+                                break
+                    if cover is None:
+                        continue
+                    if moved(kind, i):
+                        culprit = (kind, i)
+                    elif moved(*cover):
+                        culprit = cover
+                    if culprit is not None:
+                        break
+                if culprit is not None:
+                    break
+            # cores/fuel inside a wormhole mouth's gap
+            if culprit is None:
+                wormholes = [final_item("wormhole", j)
+                             for j in range(len(ed["wormholes"]))]
+                for kind in ("core", "fuel"):
+                    get_r = core_r if kind == "core" else fuel_r
+                    for i in range(len(lists[kind])):
+                        entry = final_item(kind, i)
+                        x, y = _pickup_pos(entry, 0.0)
+                        r = get_r(entry)
+                        if _wormhole_pickup_need(
+                                x, y, wormholes, r) is None:
+                            continue
+                        if moved(kind, i):
+                            culprit = (kind, i)
+                        else:
+                            for j, w in enumerate(wormholes):
+                                if not moved("wormhole", j):
+                                    continue
+                                req = wormhole_r(w) + r + 5
+                                ax, ay, bx, by = wormholes_at(
+                                    [w], 0.0)[0]
+                                if math.hypot(x - ax, y - ay) < req \
+                                        or math.hypot(
+                                            x - bx, y - by) < req:
+                                    culprit = ("wormhole", j)
+                                    break
+                        if culprit is not None:
+                            break
+                    if culprit is not None:
+                        break
+            if culprit is None:
+                break
+            reverted.add(culprit)
+        for (kind, idx), item in proposed.items():
+            if (kind, idx) not in reverted:
+                lists[kind][idx] = item
 
     def ed_release(self, _x, _y):
         if self.editor is None:
             return
+        self._ed_flush_drag_undo()
         self.editor["drag"] = None
         self.editor["drag_x"] = None
         self.editor["drag_y"] = None
         self.editor["drag_mouth"] = None
-        self.editor["_drag_undo_pushed"] = False
         if self.editor.get("marquee") is not None:
             # settle the marquee: a press-release with almost no
             # movement is a click (plain click on empty canvas
@@ -11524,11 +11912,20 @@ class OrbitalGame:
                 if prim is not None and prim[0] == "wormhole" \
                         and prim[1] < len(self.editor["wormholes"]):
                     # the motion target is the mouth that is
-                    # actually inside the box, not always "a"
-                    ax, ay, bx, by = _wormhole_base(
-                        self.editor["wormholes"][prim[1]])
-                    mouth = "a" if bx0 <= ax <= bx1 \
-                        and by0 <= ay <= by1 else "b"
+                    # actually inside the box, not always "a" -
+                    # unless this wormhole was already the motion
+                    # target (Shift+marquee adding items around
+                    # it): then its mouth stays, even when that
+                    # mouth is outside the new box
+                    prev = self.editor.get("motion_sel")
+                    if prev is not None and prev[0] == "wormhole" \
+                            and prev[1][0] == prim[1]:
+                        mouth = prev[1][1]
+                    else:
+                        ax, ay, bx, by = _wormhole_base(
+                            self.editor["wormholes"][prim[1]])
+                        mouth = "a" if bx0 <= ax <= bx1 \
+                            and by0 <= ay <= by1 else "b"
                     self.editor["motion_sel"] = ("wormhole",
                                                  (prim[1], mouth))
                 else:
@@ -11650,6 +12047,21 @@ class OrbitalGame:
                                  else "a"))
         return (kind, idx)
 
+    @staticmethod
+    def _ed_motion_sel_item(motion_sel):
+        """The (kind, index) a motion_sel value points at, or None:
+        the inverse of _ed_motion_sel_for, mouth and mover
+        wrapping stripped - so "is the motion target this item?"
+        works whichever wormhole mouth was clicked."""
+        if not motion_sel:
+            return None
+        kind, ref = motion_sel
+        if kind == "mover":
+            return ref
+        if kind == "wormhole":
+            return ("wormhole", ref[0])
+        return (kind, ref)
+
     def _ed_hit_test(self, gx, gy):
         """The editor item under (gx, gy) as (kind, index, mouth),
         or None on empty canvas. Same order and radii as the old
@@ -11657,7 +12069,17 @@ class OrbitalGame:
         wormholes (mouth is \"a\" / \"b\"), barriers."""
         ed = self.editor
         for i, p in enumerate(ed["planets"]):
-            if math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
+            if p.get("shape"):
+                # a shaped planet is its polygon, not its bounding
+                # circle (the Rotate tool tests the polygon too):
+                # clicking the empty corner of the bounding box
+                # starts a marquee instead of grabbing the planet.
+                # The same +4 px grab tolerance round planets get.
+                pts = shape_abs_points(p["x"], p["y"], p["shape"])
+                if point_in_polygon(gx, gy, pts) \
+                        or dist_to_poly(gx, gy, pts) <= 4:
+                    return ("planet", i, None)
+            elif math.hypot(gx - p["x"], gy - p["y"]) <= p["r"] + 4:
                 return ("planet", i, None)
         for si, st in enumerate(ed["starts"]):
             sx, sy = mover_xy(st)
@@ -12038,7 +12460,8 @@ class OrbitalGame:
         item the tools would refuse (a core in the wormhole gap,
         a pad on a planet, a barrier over a pad, an orbit off the
         field): a refused paste pastes nothing and takes no undo
-        step. An item wider or taller than the field is refused
+        step. The pasted items are checked against each other as
+        well as the standing level. An item wider or taller than the field is refused
         outright instead of pasted collapsed. The whole paste is
         atomic: if any one item is refused, none of them paste.
         Returns True when items were pasted."""
@@ -12083,10 +12506,6 @@ class OrbitalGame:
                 # it, so refuse rather than pasting a collapsed shape
                 self.message = "Too big to fit in the field."
                 return False
-            refusal = self._ed_paste_refusal(kind, it, ed)
-            if refusal is not None:
-                self.message = refusal
-                return False
             if kind == "planet":
                 # a pasted planet gets a fresh label, never a
                 # duplicate: take the lowest free P-number, so a
@@ -12107,6 +12526,23 @@ class OrbitalGame:
                 it = self._ed_label_barrier(it, f"B{n}")
                 used_barrier_labels.add(f"B{n}")
             new_items.append((kind, it))
+        # placement rules run against the level WITH the whole
+        # paste in it, not just the level as it stands: the pasted
+        # items must also be legal against each other (a pasted
+        # barrier covering a pasted pad, a pasted core in a pasted
+        # wormhole's gap, a pasted pad inside a pasted planet).
+        # No item is checked against itself - every rule tests a
+        # different kind than the item's own.
+        merged = dict(ed)
+        for key in ("planets", "starts", "targets", "cores", "fuel",
+                    "wormholes", "barriers"):
+            merged[key] = ed[key] + [it for k2, it in new_items
+                                     if lists[k2] is ed[key]]
+        for kind, it in new_items:
+            refusal = self._ed_paste_refusal(kind, it, merged)
+            if refusal is not None:
+                self.message = refusal
+                return False
         self.ed_push_undo()
         new_sel = []
         for kind, it in new_items:
@@ -12328,7 +12764,11 @@ class OrbitalGame:
                     and math.hypot(gx - bx, gy - by) > wr:
                 continue
             ed["sel"] = [("wormhole", wi)]
-            ed["motion_sel"] = ("wormhole", (wi, "a"))
+            # the motion target is the mouth under the wheel, so
+            # the speed boxes show that mouth's orbit/path - not
+            # always mouth "a"
+            mouth = "a" if math.hypot(gx - ax, gy - ay) <= wr else "b"
+            ed["motion_sel"] = ("wormhole", (wi, mouth))
             self._ed_resize_wormhole(ed, wi, direction * step)
             self.ed_dirty = True
             return True
@@ -13822,6 +14262,12 @@ def main():
         focus_existing_window()
         return
     root = tk.Tk()
+    try:
+        _icon = tk.PhotoImage(data=ICON_PNG_B64)
+        root.iconphoto(True, _icon)
+        root._icon_ref = _icon    # keep a reference so Tk doesn't drop it
+    except Exception:
+        pass                      # icon is cosmetic; never block launch
     # Keep the window hidden until the game is built and the
     # startup scale guard has run: building at a saved 2.00x and
     # then shrinking would otherwise show a huge window for a
